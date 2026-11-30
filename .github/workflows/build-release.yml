@@ -3,7 +3,6 @@ name: Build & Release
 on:
   push:
     branches: [main, master]
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
@@ -13,14 +12,9 @@ on:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 jobs:
-  # ═══════════════════════════════════════════════════════════════════
-  # Job 1: 构建单文件 HTML 产物
-  # ═══════════════════════════════════════════════════════════════════
-  build:
+  build-and-release:
     runs-on: ubuntu-latest
     steps:
       - name: 📥 Checkout
@@ -32,162 +26,130 @@ jobs:
           node-version: '20'
 
       - name: 📦 Install dependencies
-        run: npm ci || npm install
+        run: npm install || true
 
-      - name: 🔍 Type check
+      - name: 🔍 Type check (non-blocking)
         run: npx tsc --noEmit || true
         continue-on-error: true
 
       - name: 🏗️ Build single-file HTML
         run: |
-          # 确保 dist 目录存在
           mkdir -p dist
 
-          # 方案1: 如果有 vite 构建, 优先使用
+          # 如果有 vite 配置, 尝试构建
           if [ -f vite.config.ts ]; then
             npx vite build || true
           fi
 
-          # 方案2: 直接使用已有的单文件 HTML 作为产物
+          # 优先使用仓库中已有的单文件 HTML
           if [ -f web-dev-vm.html ]; then
-            cp web-dev-vm.html dist/index.html
-            echo "✅ Copied web-dev-vm.html → dist/index.html"
+            cp web-dev-vm.html dist/
+            echo "✅ Copied web-dev-vm.html to dist/"
           fi
 
-          # 确保产物存在
-          if [ ! -f dist/index.html ]; then
-            echo "❌ No build output found!"
+          # 如果 vite 构建产生了 index.html, 也复制
+          if [ -f dist/index.html ] && [ ! -f dist/web-dev-vm.html ]; then
+            cp dist/index.html dist/web-dev-vm.html
+          fi
+
+          # 确保产物存在且非空
+          if [ ! -f dist/web-dev-vm.html ] || [ ! -s dist/web-dev-vm.html ]; then
+            echo "❌ Build artifact missing or empty!"
             exit 1
           fi
 
+          # 重命名为更友好的名字
+          cp dist/web-dev-vm.html dist/samwebos.html
+
           # 生成版本信息
-          cat > dist/version.json << EOF
+          cat > dist/version.json <<EOF
           {
-            "version": "${{ github.ref_name }}",
+            "version": "${{ github.sha }}",
             "commit": "${{ github.sha }}",
-            "buildTime": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "size": "$(wc -c < dist/index.html) bytes"
+            "branch": "${{ github.ref_name }}",
+            "buildTime": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
+            "size": "$(wc -c < dist/web-dev-vm.html)"
           }
           EOF
 
-          echo "📦 Build output:"
+          echo "✅ Build complete:"
           ls -lh dist/
 
       - name: 📤 Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: samwebos-dist
-          path: dist/
-          retention-days: 90
+          name: samwebos
+          path: |
+            dist/web-dev-vm.html
+            dist/samwebos.html
+            dist/version.json
+          retention-days: 30
 
       - name: 📊 Build info
         run: |
-          echo "### Build Summary" >> $GITHUB_STEP_SUMMARY
+          echo "## Build Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Item | Value |" >> $GITHUB_STEP_SUMMARY
-          echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+          echo "|------|-------|" >> $GITHUB_STEP_SUMMARY
           echo "| Commit | \`${{ github.sha }}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| Branch | \`${{ github.ref_name }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| File Size | $(wc -c < dist/index.html) bytes |" >> $GITHUB_STEP_SUMMARY
-          echo "| Lines | $(wc -l < dist/index.html) lines |" >> $GITHUB_STEP_SUMMARY
-          echo "| Build Time | $(date -u +%Y-%m-%dT%H:%M:%SZ) |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build Time | $(date -u) |" >> $GITHUB_STEP_SUMMARY
+          echo "| HTML Size | $(wc -c < dist/web-dev-vm.html) bytes |" >> $GITHUB_STEP_SUMMARY
+          echo "| Lines | $(wc -l < dist/web-dev-vm.html) |" >> $GITHUB_STEP_SUMMARY
 
-  # ═══════════════════════════════════════════════════════════════════
-  # Job 2: 部署到 GitHub Pages (每次 push 到 main/master)
-  # ═══════════════════════════════════════════════════════════════════
-  deploy-pages:
-    needs: build
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: 📥 Download artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: samwebos-dist
-          path: dist/
-
-      - name: 📄 Setup Pages
-        uses: actions/configure-pages@v5
-
-      - name: 📤 Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist/
-
-      - name: 🚀 Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
-
-      - name: 📊 Pages info
+      # ── 自动创建 Release ──
+      - name: 📦 Create Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "### 🌐 GitHub Pages Deployed" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**URL**: ${{ steps.deployment.outputs.page_url }}" >> $GITHUB_STEP_SUMMARY
+          # 生成版本号
+          if [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="v0.1.$(date +%Y%m%d%H%M)"
+          fi
 
-  # ═══════════════════════════════════════════════════════════════════
-  # Job 3: 创建 Release (仅 tag 推送时)
-  # ═══════════════════════════════════════════════════════════════════
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
-    steps:
-      - name: 📥 Download artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: samwebos-dist
-          path: dist/
+          echo "Creating release $VERSION..."
 
-      - name: 📦 Prepare release assets
-        run: |
-          mkdir -p release
-          # 单文件 HTML (核心产物)
-          cp dist/index.html release/samwebos.html
-          # 版本信息
-          cp dist/version.json release/version.json
-          # 打包 zip
-          cd dist && zip -r ../release/samwebos-${{ github.ref_name }}.zip . && cd ..
-          # 计算 checksums
-          cd release
-          sha256sum *.html *.json > checksums.sha256
-          ls -lh
+          # 删除同名旧 release (如果存在)
+          gh release delete "$VERSION" --yes 2>/dev/null || true
 
-      - name: 🚀 Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: SamWebOS ${{ github.ref_name }}
-          body: |
-            ## SamWebOS ${{ github.ref_name }}
+          # 创建新 release
+          gh release create "$VERSION" \
+            --title "SamWebOS $VERSION" \
+            --notes "$(cat <<NOTES
+          ## SamWebOS $VERSION
 
-            ### 📦 产物
+          ### 📦 下载使用
 
-            | 文件 | 说明 |
-            |---|---|
-            | `samwebos.html` | 单文件 HTML, 浏览器直接打开即用 |
-            | `samwebos-${{ github.ref_name }}.zip` | 完整产物包 |
-            | `version.json` | 版本信息 |
-            | `checksums.sha256` | SHA-256 校验和 |
+          1. 下载下方 **\`samwebos.html\`** 文件
+          2. 在浏览器中直接打开即可运行
+          3. 无需安装任何依赖
 
-            ### 🚀 快速开始
+          ### ✨ 功能
 
-            1. 下载 `samwebos.html`
-            2. 在 Chrome / Edge 中打开
-            3. 创建项目 → 启动虚拟机 → 开始开发
+          - 🐧 模拟 Alpine Linux 开发环境
+          - 📝 代码编辑器 (语法高亮)
+          - 🖥️ 终端 Shell (30+ 命令)
+          - 🌐 内置虚拟浏览器引擎 (Canvas 渲染 + DevTools)
+          - 📸 快照保存/恢复
+          - 📦 项目导出
+          - 📊 资源监控
 
-            ### 🌐 在线预览
+          ### 构建信息
 
-            GitHub Pages: https://samaidev.github.io/samwebos/
+          - Commit: \`${{ github.sha }}\`
+          - Branch: \`${{ github.ref_name }}\`
+          - Build Time: $(date -u +"%Y-%m-%d %H:%M UTC")
+          - HTML Size: $(wc -c < dist/web-dev-vm.html) bytes
 
-            ---
-            Commit: ${{ github.sha }}
-          files: |
-            release/samwebos.html
-            release/samwebos-${{ github.ref_name }}.zip
-            release/version.json
-            release/checksums.sha256
-          draft: false
-          prerelease: false
+          ---
+          [完整源码](https://github.com/samaidev/samwebos)
+          NOTES
+          )" \
+            --target ${{ github.sha }} \
+            dist/samwebos.html \
+            dist/web-dev-vm.html \
+            dist/version.json
+
+          echo "✅ Release $VERSION created successfully!"

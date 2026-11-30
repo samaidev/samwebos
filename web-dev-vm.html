@@ -3,1531 +3,1114 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WebDev VM — Alpine Linux 开发沙箱</title>
+<title>SamWebOS — Alpine Linux Dev Sandbox</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
-:root{--bg:#1a1a2e;--bg2:#16213e;--bg3:#0f3460;--accent:#e94560;--accent2:#0f3460;--text:#eee;--text2:#aaa;--green:#4ecca3;--yellow:#f0a500;--red:#e94560;--blue:#4a9eff;--border:#233;--mono:'Cascadia Code',Consolas,'Liberation Mono',monospace}
+:root{--bg:#1a1a2e;--bg2:#16213e;--bg3:#0f3460;--accent:#e94560;--text:#eee;--text2:#aaa;--green:#4ecca3;--yellow:#f0a500;--red:#e94560;--blue:#4a9eff;--border:#233;--mono:'Cascadia Code',Consolas,monospace}
 body{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;font-size:13px;overflow:hidden;height:100vh}
 ::-webkit-scrollbar{width:6px;height:6px}
 ::-webkit-scrollbar-track{background:var(--bg)}
-::-webkit-scrollbar-thumb{background:#334;border-radius:3px}
-button{background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:4px 10px;border-radius:4px;cursor:pointer;font-size:12px}
+::-webkit-scrollbar-track-thumb{background:#334;border-radius:3px}
+button{background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:4px 10px;border-radius:4px;cursor:pointer;font-size:12px;white-space:nowrap}
 button:hover{background:#1a4a7a}
 button.active{background:var(--accent);border-color:var(--accent)}
-input,select{background:var(--bg2);color:var(--text);border:1px solid var(--border);padding:4px 8px;border-radius:4px;font-size:12px}
+input,select{background:var(--bg2);color:var(--text);border:1px solid var(--border);padding:4px 8px;border-radius:4px;font-size:12px;outline:none}
+input:focus{border-color:var(--blue)}
 #app{display:flex;flex-direction:column;height:100vh}
-
-/* Boot */
 .boot{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;gap:20px}
-.boot h1{font-size:28px;color:var(--accent)}
-.boot .bar{width:300px;height:4px;background:var(--bg2);border-radius:2px;overflow:hidden}
-.boot .bar div{height:100%;background:var(--accent);transition:width .3s}
-.boot .msg{color:var(--text2);font-family:var(--mono);font-size:11px}
-
-/* TopBar */
-.topbar{display:flex;align-items:center;gap:8px;padding:6px 12px;background:var(--bg2);border-bottom:1px solid var(--border);height:38px;flex-shrink:0}
-.topbar .logo{font-weight:700;color:var(--accent);font-size:14px;white-space:nowrap}
-.topbar .sep{width:1px;height:20px;background:var(--border)}
-.topbar .vm-state{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text2)}
-.topbar .dot{width:8px;height:8px;border-radius:50%;background:var(--text2)}
-.topbar .dot.running{background:var(--green);box-shadow:0 0 6px var(--green)}
-.topbar .dot.paused{background:var(--yellow)}
-.topbar .dot.error{background:var(--red)}
-.topbar .dot.starting{background:var(--blue);animation:pulse 1s infinite}
-@keyframes pulse{50%{opacity:.4}}
-.topbar .spacer{flex:1}
-.topbar select{max-width:160px}
-
-/* Layout */
+.boot-logo{font-size:48px;font-weight:bold;color:var(--accent);text-shadow:0 0 30px rgba(233,69,96,.3)}
+.boot-sub{color:var(--text2);font-size:14px}
+.boot-progress{width:320px;height:4px;background:var(--bg2);border-radius:2px;overflow:hidden}
+.boot-bar{height:100%;background:var(--accent);transition:width .3s;width:0}
+.boot-step{color:var(--text2);font-size:12px;font-family:var(--mono)}
+.topbar{display:flex;align-items:center;gap:8px;padding:6px 12px;background:var(--bg2);border-bottom:1px solid var(--border);height:40px;flex-shrink:0}
+.topbar .title{font-weight:bold;font-size:14px;margin-right:auto}
+.topbar .vm-state{font-size:11px;padding:2px 8px;border-radius:10px;font-family:var(--mono)}
+.vm-running{background:rgba(78,204,163,.15);color:var(--green)}
+.vm-paused{background:rgba(240,165,0,.15);color:var(--yellow)}
+.vm-stopped{background:rgba(233,69,96,.15);color:var(--red)}
 .body{display:flex;flex:1;overflow:hidden}
 .sidebar{width:220px;background:var(--bg2);border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0}
-.sidebar .head{display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-bottom:1px solid var(--border)}
-.sidebar .head span{font-size:11px;color:var(--text2);text-transform:uppercase;letter-spacing:1px}
-.filetree{flex:1;overflow-y:auto;padding:4px 0}
-.ft-item{display:flex;align-items:center;gap:4px;padding:2px 8px;cursor:pointer;font-size:12px;white-space:nowrap}
-.ft-item:hover{background:var(--bg3)}
-.ft-item.active{background:var(--bg3);color:var(--accent)}
-.ft-item .icon{width:14px;text-align:center}
-.ft-dir{color:var(--yellow)}
-.ft-file{color:var(--text2)}
-
+.sidebar-header{padding:8px 10px;font-size:11px;color:var(--text2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center}
+.file-tree{flex:1;overflow-y:auto;padding:4px 0}
+.file-item{padding:3px 10px;cursor:pointer;font-size:12px;display:flex;align-items:center;gap:4px;white-space:nowrap}
+.file-item:hover{background:var(--bg3)}
+.file-item.active{background:var(--bg3);color:var(--blue)}
+.file-item .icon{width:14px;text-align:center}
 .main{flex:1;display:flex;flex-direction:column;overflow:hidden}
 .content{flex:1;overflow:hidden;display:flex;flex-direction:column}
-.terminal-wrap{height:200px;border-top:1px solid var(--border);flex-shrink:0;display:flex;flex-direction:column}
-.terminal-wrap .term-head{display:flex;align-items:center;gap:6px;padding:4px 8px;background:var(--bg2);border-bottom:1px solid var(--border);font-size:11px;color:var(--text2)}
-.terminal-wrap .term-body{flex:1;background:#000;overflow:hidden;padding:4px}
-
-/* Editor */
-.editor-tabs{display:flex;background:var(--bg2);border-bottom:1px solid var(--border);height:30px;align-items:center}
-.ed-tab{display:flex;align-items:center;gap:4px;padding:4px 12px;cursor:pointer;font-size:12px;border-right:1px solid var(--border);color:var(--text2)}
-.ed-tab.active{background:var(--bg);color:var(--text)}
-.ed-tab .close{opacity:.5;font-size:10px}
-.ed-tab .close:hover{opacity:1;color:var(--red)}
-.editor-body{flex:1;overflow:hidden;position:relative}
-#editorArea{width:100%;height:100%;background:var(--bg);color:var(--text);font-family:var(--mono);font-size:13px;padding:8px;border:none;outline:none;resize:none;line-height:1.5;tab-size:2}
-
-/* Browser Panel */
-.browser-panel{display:flex;flex-direction:column;height:100%}
-.browser-bar{display:flex;align-items:center;gap:4px;padding:4px 8px;background:var(--bg2);border-bottom:1px solid var(--border)}
-.browser-bar input{flex:1}
-.browser-tabs{display:flex;gap:1px;background:var(--bg2);padding:0 4px}
-.br-tab{display:flex;align-items:center;gap:4px;padding:3px 10px;cursor:pointer;font-size:11px;border-radius:4px 4px 0 0;color:var(--text2)}
-.br-tab.active{background:var(--bg);color:var(--text)}
-.browser-canvas-wrap{flex:1;position:relative;background:#fff;overflow:hidden;display:flex;align-items:center;justify-content:center}
-#browserCanvas{max-width:100%;max-height:100%}
-.browser-devtools{height:180px;border-top:1px solid var(--border);background:var(--bg2);display:flex;flex-direction:column}
-.devtools-tabs{display:flex;border-bottom:1px solid var(--border)}
-.devtools-tab{padding:3px 10px;cursor:pointer;font-size:11px;color:var(--text2)}
-.devtools-tab.active{color:var(--accent);border-bottom:2px solid var(--accent)}
-.devtools-body{flex:1;overflow-y:auto;padding:4px 8px;font-family:var(--mono);font-size:11px}
-
-/* Status Bar */
-.statusbar{display:flex;align-items:center;gap:12px;padding:3px 12px;background:var(--bg2);border-top:1px solid var(--border);height:24px;flex-shrink:0;font-size:11px;color:var(--text2)}
-.statusbar .item{display:flex;align-items:center;gap:3px}
-.statusbar .spacer{flex:1}
-
-/* Project List */
-.proj-list{display:flex;flex-direction:column;height:100vh;align-items:center;justify-content:center;gap:20px}
-.proj-list h1{color:var(--accent);font-size:24px}
-.proj-list .proj-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;max-width:600px;width:90%}
-.proj-card{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:16px;cursor:pointer;transition:border-color .2s}
-.proj-card:hover{border-color:var(--accent)}
-.proj-card h3{color:var(--text);margin-bottom:4px}
-.proj-card p{color:var(--text2);font-size:11px}
-.proj-card .meta{display:flex;gap:8px;margin-top:8px;font-size:10px;color:var(--text2)}
-
-/* Snapshot Panel */
-.snapshot-list{padding:8px;overflow-y:auto;flex:1}
-.snap-item{display:flex;align-items:center;justify-content:space-between;padding:8px;background:var(--bg2);border:1px solid var(--border);border-radius:4px;margin-bottom:4px}
-.snap-item .info{display:flex;flex-direction:column;gap:2px}
-.snap-item .label{font-size:12px}
-.snap-item .time{font-size:10px;color:var(--text2)}
-.snap-item .size{font-size:10px;color:var(--text2)}
-
-/* Network Panel */
-.net-panel{padding:8px;overflow-y:auto;flex:1}
-.net-policy{background:var(--bg2);border:1px solid var(--border);border-radius:4px;padding:8px;margin-bottom:8px}
-.net-policy label{display:flex;align-items:center;gap:6px;margin:4px 0;font-size:12px}
-.net-log{font-family:var(--mono);font-size:11px}
-.net-log-row{display:grid;grid-template-columns:80px 60px 100px 30px 60px;gap:4px;padding:2px 4px;border-bottom:1px solid var(--border)}
-.net-log-row.allowed{color:var(--text)}
-.net-log-row.denied{color:var(--red)}
-
-/* Console */
-.console-body{flex:1;overflow-y:auto;padding:4px 8px;font-family:var(--mono);font-size:11px}
-.console-line{padding:1px 0}
-.console-line.error{color:var(--red)}
-.console-line.warn{color:var(--yellow)}
-.console-line.info{color:var(--blue)}
-.console-line.log{color:var(--text)}
-
-/* Resource */
-.resource-panel{padding:12px;display:flex;flex-direction:column;gap:12px}
-.res-card{background:var(--bg2);border:1px solid var(--border);border-radius:4px;padding:12px}
-.res-card h4{color:var(--text2);font-size:11px;text-transform:uppercase;margin-bottom:6px}
-.res-bar{height:8px;background:var(--bg);border-radius:4px;overflow:hidden}
-.res-bar div{height:100%;border-radius:4px;transition:width .3s}
-.res-val{font-size:20px;font-weight:700;margin-top:4px}
-
-/* Terminal */
-#terminalOutput{width:100%;height:100%;background:#000;color:#0f0;font-family:var(--mono);font-size:12px;padding:4px;overflow-y:auto;white-space:pre-wrap;line-height:1.3}
-#terminalInput{width:100%;background:#000;color:#0f0;font-family:var(--mono);font-size:12px;border:none;outline:none;padding:4px;border-top:1px solid var(--border)}
+.tabs{display:flex;background:var(--bg2);border-bottom:1px solid var(--border);height:30px;flex-shrink:0;overflow-x:auto}
+.tab{padding:5px 14px;cursor:pointer;font-size:12px;border-right:1px solid var(--border);white-space:nowrap;display:flex;align-items:center;gap:6px}
+.tab:hover{background:var(--bg3)}
+.tab.active{background:var(--bg);border-bottom:2px solid var(--accent)}
+.editor-area{flex:1;overflow:hidden;display:flex;flex-direction:column}
+.editor-tabs{display:flex;background:var(--bg2);border-bottom:1px solid var(--border);height:28px;flex-shrink:0;overflow-x:auto}
+.editor-tab{padding:4px 10px;cursor:pointer;font-size:11px;border-right:1px solid var(--border);white-space:nowrap}
+.editor-tab:hover{background:var(--bg3)}
+.editor-tab.active{background:var(--bg);color:var(--blue)}
+.editor-content{flex:1;overflow:auto;padding:12px;font-family:var(--mono);font-size:13px;line-height:1.6;white-space:pre;outline:none;tab-size:2}
+.editor-content:focus{outline:none}
+.terminal{height:200px;background:#0a0a1a;border-top:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0}
+.terminal-header{display:flex;align-items:center;gap:8px;padding:4px 10px;background:var(--bg2);border-bottom:1px solid var(--border);font-size:11px;flex-shrink:0}
+.terminal-body{flex:1;overflow-y:auto;padding:6px 10px;font-family:var(--mono);font-size:12px;line-height:1.5}
+.terminal-input-line{display:flex;align-items:center;gap:6px;padding:2px 10px;font-family:var(--mono);font-size:12px}
+.terminal-input{flex:1;background:transparent;border:none;outline:none;color:var(--text);font-family:var(--mono);font-size:12px}
+.statusbar{display:flex;align-items:center;gap:16px;padding:3px 12px;background:var(--bg2);border-top:1px solid var(--border);font-size:11px;color:var(--text2);height:24px;flex-shrink:0}
+.statusbar .item{display:flex;align-items:center;gap:4px}
+.browser-panel{display:flex;flex-direction:column;height:100%;background:#0a0a1a}
+.browser-toolbar{display:flex;align-items:center;gap:4px;padding:6px;background:var(--bg2);border-bottom:1px solid var(--border);flex-shrink:0}
+.browser-toolbar input{flex:1}
+.browser-canvas-wrap{flex:1;overflow:auto;display:flex;align-items:center;justify-content:center;position:relative}
+.browser-canvas{border:1px solid var(--border);box-shadow:0 4px 20px rgba(0,0,0,.5)}
+.browser-empty{color:var(--text2);text-align:center;padding:40px}
+.browser-tabs{display:flex;gap:1px;padding:0 6px;background:var(--bg2);flex-shrink:0;overflow-x:auto}
+.browser-tab{padding:4px 10px;font-size:11px;cursor:pointer;border:1px solid transparent;border-radius:4px 4px 0 0;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis}
+.browser-tab.active{background:var(--bg);border-color:var(--border)}
+.devtools{display:flex;flex-direction:column;height:160px;border-top:2px solid var(--border);flex-shrink:0}
+.devtools-tabs{display:flex;background:var(--bg2);border-bottom:1px solid var(--border);flex-shrink:0}
+.devtools-tab{padding:4px 12px;cursor:pointer;font-size:11px;border-right:1px solid var(--border)}
+.devtools-tab.active{background:var(--bg);color:var(--blue)}
+.devtools-content{flex:1;overflow-y:auto;padding:6px 10px;font-family:var(--mono);font-size:11px;line-height:1.5}
+.snapshot-item{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--border)}
+.snapshot-item:hover{background:var(--bg2)}
+.net-log-entry{padding:3px 10px;border-bottom:1px solid rgba(255,255,255,.03);font-family:var(--mono);font-size:11px}
+.net-allowed{color:var(--green)}
+.net-denied{color:var(--red)}
+.console-entry{padding:2px 10px;font-family:var(--mono);font-size:11px;border-bottom:1px solid rgba(255,255,255,.03)}
+.console-log{color:var(--text)}
+.console-error{color:var(--red)}
+.console-warn{color:var(--yellow)}
+.console-info{color:var(--blue)}
+.project-card{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:16px;cursor:pointer;transition:border-color .2s}
+.project-card:hover{border-color:var(--accent)}
+.project-card h3{font-size:15px;margin-bottom:4px}
+.project-card p{font-size:11px;color:var(--text2)}
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:100}
+.modal{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:20px;min-width:320px;max-width:500px}
+.modal h2{font-size:16px;margin-bottom:12px}
+.modal-field{margin-bottom:10px}
+.modal-field label{display:block;font-size:11px;color:var(--text2);margin-bottom:4px}
+.modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+.resource-bar{height:6px;border-radius:3px;background:var(--bg);overflow:hidden;margin-top:2px}
+.resource-fill{height:100%;border-radius:3px;transition:width .3s}
+.hidden{display:none!important}
+.muted{color:var(--text2)}
+.green{color:var(--green)}
+.yellow{color:var(--yellow)}
+.red{color:var(--red)}
+.blue{color:var(--blue)}
+.mono{font-family:var(--mono)}
+.scroll-y{overflow-y:auto}
+.p8{padding:8px}
+.gap4{gap:4px}
+.flex{display:flex}
+.flex1{flex:1}
+.col{flex-direction:column}
+.aic{align-items:center}
+.jcsb{justify-content:space-between}
+.wrap{flex-wrap:wrap}
+.mt4{margin-top:4px}
+.mb8{margin-bottom:8px}
+.text-center{text-align:center}
 </style>
 </head>
 <body>
 <div id="app"></div>
 <script>
-// ============================================================================
-// WebDev VM — Single-File HTML Application
-// 浏览器内 Alpine Linux 开发沙箱 + 内置虚拟浏览器引擎
-// ============================================================================
 "use strict";
+// ═══════════════════════════════════════════════════════════════════
+// SamWebOS — Single-file WebOS Dev Sandbox
+// ═══════════════════════════════════════════════════════════════════
 
-// ── 全局状态 ──
+// ── EventBus ──
+const EventBus = {
+  _h: {},
+  on(t, cb) { (this._h[t] = this._h[t] || []).push(cb); return () => { this._h[t] = this._h[t].filter(function(c) { return c !== cb; }); }; },
+  emit(t, d) { (this._h[t] || []).forEach(function(cb) { try { cb(d); } catch(e) { console.error(e); } }); }
+};
+
+// ── State ──
 const State = {
-  vmState: 'stopped',       // stopped|starting|running|paused|error
-  vmResource: { cpu: 0, mem: 0, disk: 0, uptime: 0 },
-  activeProject: null,
+  view: 'projects',
+  vmState: 'stopped',
+  bootProgress: 0,
+  bootStep: '',
   projects: [],
-  files: {},                // path → content
-  openTabs: [],             // editor tabs
-  activeTab: null,
+  activeProject: null,
+  files: {},
+  openFiles: [],
+  activeFile: null,
+  activePanel: 'editor',
+  terminalHistory: [],
+  terminalInput: '',
+  cmdHistory: [],
+  cmdHistoryIdx: -1,
   browserTabs: [],
-  browserActiveTab: null,
+  activeBrowserTab: null,
   browserConsole: [],
   browserNetwork: [],
-  browserVisible: false,
+  browserDevToolsOpen: false,
+  browserDevToolsTab: 'console',
   snapshots: [],
-  networkPolicy: { allowOutbound: true, allowList: [], denyList: [], auditLog: true, maxConnections: 10 },
+  networkPolicy: { allowOutbound: true, allowList: [], denyList: [], auditLog: true, maxConnections: 50 },
   networkLogs: [],
-  terminalHistory: [],
-  terminalCwd: '/workspace',
-  bootProgress: 0,
-  bootMessage: 'Initializing...',
-  config: {
-    fullOsBrowser: true,
-    browserEngine: 'webkit',
-    viewportWidth: 1280,
-    viewportHeight: 720,
-    maxTabs: 8,
-    enableDevTools: true,
-    enableJS: true,
-    enableFrameStream: true,
-    frameRate: 15,
-  },
-  qemuWasmUrl: '',          // 可配置: QEMU WASM 二进制 URL
-  imageReady: false,
+  resource: { cpu: 0, mem: 0, disk: 0, uptime: 0 },
+  config: { fullOsBrowser: true, idleTimeoutMs: 300000, maxConcurrentVMs: 3 },
+  toasts: [],
+  modal: null,
+  _renderScheduled: false
 };
 
-// ── 工具函数 ──
-const $ = (sel) => document.querySelector(sel);
-const uid = () => Math.random().toString(36).slice(2, 10);
-const fmtSize = (b) => b < 1024 ? b+'B' : b < 1048576 ? (b/1024).toFixed(1)+'KB' : (b/1048576).toFixed(1)+'MB';
-const fmtTime = (ts) => new Date(ts).toLocaleString('zh-CN', { month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit' });
-const el = (tag, cls, html) => { const e = document.createElement(tag); if(cls) e.className=cls; if(html!=null) e.innerHTML=html; return e; };
+function scheduleRender() {
+  if (State._renderScheduled) return;
+  State._renderScheduled = true;
+  requestAnimationFrame(function() {
+    State._renderScheduled = false;
+    render();
+  });
+}
 
-// ── 事件总线 ──
-const EventBus = {
-  _handlers: {},
-  on(type, cb) { (this._handlers[type] ||= []).push(cb); return () => this.off(type, cb); },
-  off(type, cb) { this._handlers[type] = (this._handlers[type]||[]).filter(h=>h!==cb); },
-  emit(e) { (this._handlers[e.type]||[]).forEach(cb => cb(e)); },
-};
-
-// ── 模拟 Alpine Linux 文件系统 ──
+// ── AlpineFS — Virtual Alpine Linux File System ──
 const AlpineFS = {
-  tree: {
-    '/': { type:'dir' },
-    '/workspace': { type:'dir' },
-    '/workspace/index.html': { type:'file', content:`<!DOCTYPE html>
-<html>
-<head><title>My App</title></head>
-<body>
-<h1>Hello from WebDev VM!</h1>
-<p>This page is served from the Alpine Linux sandbox.</p>
-<button onclick="alert('JS works!')">Click Me</button>
-</body>
-</html>` },
-    '/workspace/main.go': { type:'file', content:`package main
-
-import (
-  "fmt"
-  "net/http"
-)
-
-func main() {
-  http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-    fmt.Fprintf(w, "<h1>Hello from Go backend!</h1><p>Running on Alpine x86_64</p>")
-  })
-  fmt.Println("Server starting on :8080")
-  http.ListenAndServe(":8080", nil)
-}` },
-    '/workspace/app.py': { type:'file', content:`#!/usr/bin/env python3
-from http.server import HTTPServer, BaseHTTPRequestHandler
-
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header('Content-Type', 'text/html')
-        self.end_headers()
-        self.wfile.write(b'<h1>Hello from Python!</h1>')
-
-print('Server starting on :8080')
-HTTPServer(('', 8080), Handler).serve_forever()` },
-    '/workspace/style.css': { type:'file', content:`body { font-family: sans-serif; margin: 40px; }
-h1 { color: #e94560; }` },
-    '/usr': { type:'dir' },
-    '/usr/bin': { type:'dir' },
-    '/usr/bin/vbrowser': { type:'file', content:'#!/bin/sh\n# Virtual browser engine (WPE-WebKit)\nexec wpe-webkit "$@"', executable:true },
-    '/usr/bin/go': { type:'file', content:'binary', executable:true },
-    '/usr/bin/python3': { type:'file', content:'binary', executable:true },
-    '/usr/bin/gcc': { type:'file', content:'binary', executable:true },
-    '/etc': { type:'dir' },
-    '/etc/os-release': { type:'file', content:`NAME="Alpine Linux"
-VERSION_ID=3.20"
-PRETTY_NAME="Alpine Linux v3.20 (WebDev VM)"` },
-    '/tmp': { type:'dir' },
-    '/root': { type:'dir' },
-  },
-  read(path) {
-    const node = this.tree[path];
-    if (!node) return null;
-    if (node.type === 'dir') return '__DIR__';
-    return node.content || '';
-  },
-  write(path, content) {
-    this.tree[path] = { type:'file', content };
-    EventBus.emit({ type:'fs:file-changed', path });
-  },
-  list(dir) {
-    const entries = [];
-    for (const path in this.tree) {
-      if (path === dir) continue;
-      if (path.startsWith(dir + '/')) {
-        const rest = path.slice(dir.length + 1);
-        const name = rest.split('/')[0];
-        const fullPath = dir + '/' + name;
-        const isDir = this.tree[fullPath]?.type === 'dir';
-        if (!entries.find(e => e.name === name)) {
-          entries.push({ name, isDir, path: fullPath });
-        }
-      }
-    }
-    return entries.sort((a,b) => (a.isDir===b.isDir)?a.name.localeCompare(b.name):(a.isDir?-1:1));
-  },
-  exists(path) { return path in this.tree; },
-  isDir(path) { return this.tree[path]?.type === 'dir'; },
-  delete(path) { delete this.tree[path]; EventBus.emit({ type:'fs:file-changed', path }); },
-};
-
-// ── 模拟终端 Shell ──
-const Shell = {
+  fs: {},
   cwd: '/workspace',
-  env: { PATH:'/usr/bin:/bin', HOME:'/root', USER:'root' },
-  processes: [],
-  
-  exec(cmd) {
-    const parts = cmd.trim().split(/\s+/);
-    if (!parts[0]) return { exitCode:0, stdout:'', stderr:'' };
-    const bin = parts[0];
-    const args = parts.slice(1);
-    
-    // 内建命令
-    switch(bin) {
-      case 'ls': return this.cmdLs(args);
-      case 'cd': return this.cmdCd(args);
-      case 'cat': return this.cmdCat(args);
-      case 'pwd': return { exitCode:0, stdout:this.cwd+'\n', stderr:'' };
-      case 'echo': return { exitCode:0, stdout:args.join(' ')+'\n', stderr:'' };
-      case 'mkdir': return this.cmdMkdir(args);
-      case 'rm': return this.cmdRm(args);
-      case 'touch': return this.cmdTouch(args);
-      case 'vbrowser': return this.cmdVbrowser(args);
-      case 'go': return this.cmdGo(args);
-      case 'python3': case 'python': return this.cmdPython(args);
-      case 'gcc': return this.cmdGcc(args);
-      case 'curl': return this.cmdCurl(args);
-      case 'wget': return this.cmdWget(args);
-      case 'ps': return this.cmdPs(args);
-      case 'kill': return { exitCode:0, stdout:'', stderr:'' };
-      case 'whoami': return { exitCode:0, stdout:'root\n', stderr:'' };
-      case 'uname': return { exitCode:0, stdout:args.includes('-a')?'Linux alpine-dev 5.15.0-alpine #1 SMP x86_64 GNU/Linux\n':'Linux\n', stderr:'' };
-      case 'cat /etc/os-release': return { exitCode:0, stdout:AlpineFS.read('/etc/os-release')+'\n', stderr:'' };
-      case 'free': return { exitCode:0, stdout:'              total        used        free\nMem:          512         128         384\nSwap:           0           0           0\n', stderr:'' };
-      case 'df': return { exitCode:0, stdout:'Filesystem  Size  Used Avail Use%\n/dev/vda1   2.0G  512M  1.5G  26%\n', stderr:'' };
-      case 'strace': return { exitCode:0, stdout:'[strace] (simulated) execve("'+args[0]+'", ...) = 0\n', stderr:'' };
-      case 'gdb': return { exitCode:0, stdout:'GNU gdb (Alpine 13.2) 13.2\n(gdb) ', stderr:'' };
-      case 'apk': return this.cmdApk(args);
-      case 'export': return { exitCode:0, stdout:'', stderr:'' };
-      case 'which': return { exitCode:0, stdout:'/usr/bin/'+args[0]+'\n', stderr:'' };
-      case 'head': return this.cmdHead(args);
-      case 'tail': return this.cmdTail(args);
-      case 'wc': return this.cmdWc(args);
-      case 'grep': return this.cmdGrep(args);
-      case 'find': return this.cmdFind(args);
-      case 'chmod': return { exitCode:0, stdout:'', stderr:'' };
-      case 'cp': return this.cmdCp(args);
-      case 'mv': return this.cmdMv(args);
-      case 'history': return { exitCode:0, stdout:State.terminalHistory.map((h,i)=>`${i+1}  ${h}`).join('\n')+'\n', stderr:'' };
-      case 'clear': return { exitCode:0, stdout:'\x1b[2J\x1b[H', stderr:'' };
-      default:
-        if (AlpineFS.exists('/usr/bin/'+bin) || AlpineFS.exists('/bin/'+bin)) {
-          return { exitCode:0, stdout:`[simulated] ${bin} ${args.join(' ')}\n`, stderr:'' };
-        }
-        return { exitCode:127, stdout:'', stderr:`sh: ${bin}: not found\n` };
+  init() {
+    this.fs = {
+      '/': { type: 'dir' },
+      '/bin': { type: 'dir' },
+      '/etc': { type: 'dir' },
+      '/etc/os-release': { type: 'file', content: 'NAME="Alpine Linux"\nVERSION_ID=3.20\nPRETTY_NAME="Alpine Linux v3.20"' },
+      '/etc/hostname': { type: 'file', content: 'samwebos' },
+      '/home': { type: 'dir' },
+      '/home/dev': { type: 'dir' },
+      '/lib': { type: 'dir' },
+      '/opt': { type: 'dir' },
+      '/tmp': { type: 'dir' },
+      '/usr': { type: 'dir' },
+      '/usr/bin': { type: 'dir' },
+      '/usr/lib': { type: 'dir' },
+      '/usr/share': { type: 'dir' },
+      '/var': { type: 'dir' },
+      '/var/log': { type: 'dir' },
+      '/workspace': { type: 'dir' }
+    };
+  },
+  ensureProject() {
+    if (!State.activeProject) return;
+    var p = State.activeProject;
+    if (!this.fs['/workspace/' + p.name + '.go']) {
+      this.fs['/workspace/' + p.name + '.go'] = { type: 'file', content: 'package main\n\nimport (\n\t"fmt"\n\t"net/http"\n)\n\nfunc main() {\n\thttp.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {\n\t\tfmt.Fprintf(w, "Hello from %s!", "' + p.name + '")\n\t})\n\tfmt.Println("Server starting on :8080")\n\thttp.ListenAndServe(":8080", nil)\n}\n' };
+    }
+    if (!this.fs['/workspace/index.html']) {
+      this.fs['/workspace/index.html'] = { type: 'file', content: '<!DOCTYPE html>\n<html>\n<head><title>' + p.name + '</title></head>\n<body>\n<h1>Hello from SamWebOS!</h1>\n<p>Project: ' + p.name + '</p>\n<div id="app"></div>\n<script>\ndocument.getElementById("app").innerHTML = "<h2>It works!</h2>";\n<\/script>\n</body>\n</html>' };
+    }
+    if (!this.fs['/workspace/app.py']) {
+      this.fs['/workspace/app.py'] = { type: 'file', content: 'from http.server import HTTPServer, BaseHTTPRequestHandler\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n        self.send_header("Content-Type", "text/html")\n        self.end_headers()\n        self.wfile.write(b"<h1>Hello from Python!</h1>")\n\nif __name__ == "__main__":\n    print("Server on :8080")\n    HTTPServer(("", 8080), Handler).serve_forever()\n' };
+    }
+    if (!this.fs['/workspace/README.md']) {
+      this.fs['/workspace/README.md'] = { type: 'file', content: '# ' + p.name + '\n\nBuilt with SamWebOS.\n' };
     }
   },
-  
-  cmdLs(args) {
-    const showAll = args.includes('-a') || args.includes('-la') || args.includes('-al');
-    const long = args.includes('-l') || args.includes('-la') || args.includes('-al');
-    const dir = args.filter(a=>!a.startsWith('-')).pop() || this.cwd;
-    const entries = AlpineFS.list(dir);
-    if (entries.length === 0) return { exitCode:0, stdout:'', stderr:'' };
-    if (long) {
-      const lines = entries.map(e => {
-        const perm = e.isDir ? 'drwxr-xr-x' : '-rw-r--r--';
-        const size = e.isDir ? 4096 : (AlpineFS.read(e.path)?.length || 0);
-        return `${perm} 1 root root ${String(size).padStart(6)} Jan  1 00:00 ${e.name}${e.isDir?'/':''}`;
-      });
-      return { exitCode:0, stdout:lines.join('\n')+'\n', stderr:'' };
-    }
-    return { exitCode:0, stdout:entries.map(e=>e.name+(e.isDir?'/':'')).join('  ')+'\n', stderr:'' };
-  },
-  
-  cmdCd(args) {
-    const dir = args[0] || '/root';
-    const target = dir.startsWith('/') ? dir : this.cwd + '/' + dir;
-    const normalized = target.replace(/\/\.\//g,'/').replace(/\/[^\/]+\/\.\.\//g,'/');
-    if (AlpineFS.isDir(normalized)) {
-      this.cwd = normalized;
-      State.terminalCwd = normalized;
-      return { exitCode:0, stdout:'', stderr:'' };
-    }
-    return { exitCode:1, stdout:'', stderr:`cd: ${dir}: No such directory\n` };
-  },
-  
-  cmdCat(args) {
-    if (!args[0]) return { exitCode:0, stdout:'', stderr:'' };
-    const file = args[0].startsWith('/') ? args[0] : this.cwd + '/' + args[0];
-    const content = AlpineFS.read(file);
-    if (content === null) return { exitCode:1, stdout:'', stderr:`cat: ${args[0]}: No such file\n` };
-    if (content === '__DIR__') return { exitCode:1, stdout:'', stderr:`cat: ${args[0]}: Is a directory\n` };
-    return { exitCode:0, stdout:content+'\n', stderr:'' };
-  },
-  
-  cmdMkdir(args) {
-    const dir = args.filter(a=>!a.startsWith('-')).pop();
-    if (!dir) return { exitCode:1, stdout:'', stderr:'mkdir: missing operand\n' };
-    const path = dir.startsWith('/') ? dir : this.cwd + '/' + dir;
-    AlpineFS.tree[path] = { type:'dir' };
-    return { exitCode:0, stdout:'', stderr:'' };
-  },
-  
-  cmdRm(args) {
-    const recursive = args.includes('-r') || args.includes('-rf');
-    const targets = args.filter(a=>!a.startsWith('-'));
-    for (const t of targets) {
-      const path = t.startsWith('/') ? t : this.cwd + '/' + t;
-      if (recursive) {
-        for (const p in AlpineFS.tree) {
-          if (p.startsWith(path + '/') || p === path) delete AlpineFS.tree[p];
+  read(path) { return this.fs[path] || null; },
+  write(path, content) { this.fs[path] = { type: 'file', content: content }; EventBus.emit('fs:file-changed', path); },
+  mkdir(path) { this.fs[path] = { type: 'dir' }; },
+  rm(path) { delete this.fs[path]; var me = this; Object.keys(this.fs).forEach(function(k) { if (k.startsWith(path + '/')) delete me.fs[k]; }); },
+  list(dir) {
+    var result = [];
+    var me = this;
+    Object.keys(this.fs).forEach(function(k) {
+      if (k === dir) return;
+      var parent = k.substring(0, k.lastIndexOf('/'));
+      if (parent === dir || (dir === '/' && k.split('/').length === 2)) {
+        if (dir === '/') {
+          if (k.split('/').length === 2 && !k.includes('/', 1)) result.push(k);
+        } else {
+          if (parent === dir) result.push(k);
         }
       }
-      AlpineFS.delete(path);
-    }
-    return { exitCode:0, stdout:'', stderr:'' };
+    });
+    return result.sort();
   },
-  
-  cmdTouch(args) {
-    const file = args[0];
-    if (!file) return { exitCode:1, stdout:'', stderr:'touch: missing operand\n' };
-    const path = file.startsWith('/') ? file : this.cwd + '/' + file;
-    if (!AlpineFS.exists(path)) AlpineFS.write(path, '');
-    return { exitCode:0, stdout:'', stderr:'' };
-  },
-  
-  cmdVbrowser(args) {
-    const url = args[0] || 'about:blank';
-    EventBus.emit({ type:'browser:launch', url });
-    return { exitCode:0, stdout:`[vbrowser] Opening ${url}...\n[vbrowser] WPE-WebKit engine started.\n[vbrowser] Frame stream active (1280x720 @ 15fps)\n`, stderr:'' };
-  },
-  
-  cmdGo(args) {
-    if (args[0] === 'build') {
-      const file = args[1] || 'main.go';
-      const path = '/workspace/' + file;
-      const content = AlpineFS.read(path);
-      if (!content) return { exitCode:1, stdout:'', stderr:`go: cannot find ${file}\n` };
-      const outName = args.includes('-o') ? args[args.indexOf('-o')+1] : 'app';
-      AlpineFS.write('/workspace/'+outName, '\x7fELF\x02\x01\x01\x00'+content.slice(0,100));
-      return { exitCode:0, stdout:`Compiled: /workspace/${outName} (x86_64, static, musl)\n`, stderr:'' };
-    }
-    if (args[0] === 'run') {
-      const file = args[1] || 'main.go';
-      EventBus.emit({ type:'vm:exec-complete', result:{ cmd:'go run '+file } });
-      if (file.includes('main.go')) {
-        State.vmResource.mem = 64;
-        EventBus.emit({ type:'vm:process-start', name:'app', port:8080 });
-        return { exitCode:0, stdout:'Server starting on :8080\n', stderr:'' };
-      }
-      return { exitCode:0, stdout:'[simulated] go run\n', stderr:'' };
-    }
-    if (args[0] === 'version') return { exitCode:0, stdout:'go version go1.22.0 linux/amd64\n', stderr:'' };
-    return { exitCode:0, stdout:`[simulated] go ${args.join(' ')}\n`, stderr:'' };
-  },
-  
-  cmdPython(args) {
-    if (args[0] === '--version' || args[0] === '-V') return { exitCode:0, stdout:'Python 3.12.0\n', stderr:'' };
-    if (args[0] === 'app.py' || (args[0] && args[0].endsWith('.py'))) {
-      EventBus.emit({ type:'vm:process-start', name:'python3', port:8080 });
-      return { exitCode:0, stdout:'Server starting on :8080\n', stderr:'' };
-    }
-    return { exitCode:0, stdout:`[simulated] python3 ${args.join(' ')}\n`, stderr:'' };
-  },
-  
-  cmdGcc(args) {
-    const outFile = args.includes('-o') ? args[args.indexOf('-o')+1] : 'a.out';
-    const srcFile = args.filter(a=>a.endsWith('.c')).pop();
-    if (srcFile) {
-      AlpineFS.write('/workspace/'+outFile, '\x7fELF\x02\x01\x01\x00');
-      return { exitCode:0, stdout:`Compiled: /workspace/${outFile} (x86_64, static, musl)\n`, stderr:'' };
-    }
-    return { exitCode:1, stdout:'', stderr:'gcc: no input files\n' };
-  },
-  
-  cmdCurl(args) {
-    const url = args.filter(a=>!a.startsWith('-')).pop();
-    if (!url) return { exitCode:1, stdout:'', stderr:'curl: no URL specified\n' };
-    if (!State.networkPolicy.allowOutbound) {
-      const log = { id:uid(), timestamp:Date.now(), direction:'outbound', protocol:'https', source:'127.0.0.1', destination:url, port:443, action:'denied', reason:'Outbound disabled by policy' };
-      State.networkLogs.unshift(log);
-      EventBus.emit({ type:'net:log', entry:log });
-      return { exitCode:1, stdout:'', stderr:`curl: (28) Connection blocked by network policy\n` };
-    }
-    return { exitCode:0, stdout:`<html><body><h1>Response from ${url}</h1><p>(simulated)</p></body></html>\n`, stderr:'' };
-  },
-  
-  cmdWget(args) {
-    const url = args.filter(a=>!a.startsWith('-')).pop();
-    if (!url) return { exitCode:1, stdout:'', stderr:'wget: missing URL\n' };
-    if (!State.networkPolicy.allowOutbound) {
-      return { exitCode:1, stdout:'', stderr:`wget: Connection blocked by network policy\n` };
-    }
-    return { exitCode:0, stdout:`--2024-01-01 00:00:00--  ${url}\nResolving host... connected.\nHTTP request sent, awaiting response... 200 OK\nLength: 1024 (1.0K) [text/html]\nSaved to: 'index.html'\n`, stderr:'' };
-  },
-  
-  cmdPs(args) {
-    const procs = [
-      'PID  USER  COMMAND',
-      '  1  root  /sbin/init',
-      '  42  root  /usr/bin/vbrowser (WPE-WebKit)',
-      ...Shell.processes.map((p,i) => `  ${100+i}  root  ${p.name}`),
-    ];
-    return { exitCode:0, stdout:procs.join('\n')+'\n', stderr:'' };
-  },
-  
-  cmdApk(args) {
-    if (args[0] === 'add') {
-      return { exitCode:0, stdout:`OK: ${args.slice(1).join(' ')} installed\n`, stderr:'' };
-    }
-    if (args[0] === 'update') return { exitCode:0, stdout:'OK: repository index updated\n', stderr:'' };
-    if (args[0] === 'info') return { exitCode:0, stdout:'Alpine package manager v3.20\n', stderr:'' };
-    return { exitCode:0, stdout:`[simulated] apk ${args.join(' ')}\n`, stderr:'' };
-  },
-  
-  cmdHead(args) {
-    const file = args.filter(a=>!a.startsWith('-')).pop();
-    if (!file) return { exitCode:0, stdout:'', stderr:'' };
-    const path = file.startsWith('/') ? file : this.cwd + '/' + file;
-    const content = AlpineFS.read(path);
-    if (!content || content === '__DIR__') return { exitCode:1, stdout:'', stderr:`head: ${file}: No such file\n` };
-    return { exitCode:0, stdout:content.split('\n').slice(0,10).join('\n')+'\n', stderr:'' };
-  },
-  
-  cmdTail(args) {
-    const file = args.filter(a=>!a.startsWith('-')).pop();
-    if (!file) return { exitCode:0, stdout:'', stderr:'' };
-    const path = file.startsWith('/') ? file : this.cwd + '/' + file;
-    const content = AlpineFS.read(path);
-    if (!content || content === '__DIR__') return { exitCode:1, stdout:'', stderr:`tail: ${file}: No such file\n` };
-    return { exitCode:0, stdout:content.split('\n').slice(-10).join('\n')+'\n', stderr:'' };
-  },
-  
-  cmdWc(args) {
-    const file = args.filter(a=>!a.startsWith('-')).pop();
-    if (!file) return { exitCode:0, stdout:'', stderr:'' };
-    const path = file.startsWith('/') ? file : this.cwd + '/' + file;
-    const content = AlpineFS.read(path);
-    if (!content) return { exitCode:1, stdout:'', stderr:`wc: ${file}: No such file\n` };
-    const lines = content.split('\n').length;
-    const words = content.split(/\s+/).length;
-    const chars = content.length;
-    return { exitCode:0, stdout:`  ${lines}  ${words}  ${chars} ${file}\n`, stderr:'' };
-  },
-  
-  cmdGrep(args) {
-    const pattern = args.filter(a=>!a.startsWith('-'))[0];
-    const file = args.filter(a=>!a.startsWith('-'))[1];
-    if (!file) return { exitCode:0, stdout:'', stderr:'' };
-    const path = file.startsWith('/') ? file : this.cwd + '/' + file;
-    const content = AlpineFS.read(path);
-    if (!content) return { exitCode:1, stdout:'', stderr:`grep: ${file}: No such file\n` };
-    const lines = content.split('\n').filter(l => l.includes(pattern));
-    return { exitCode:0, stdout:lines.join('\n')+(lines.length?'\n':''), stderr:'' };
-  },
-  
-  cmdFind(args) {
-    const dir = args[0] || this.cwd;
-    const nameArg = args.indexOf('-name');
-    const pattern = nameArg >= 0 ? args[nameArg+1]?.replace(/\*/g,'') : '';
-    const results = [];
-    for (const path in AlpineFS.tree) {
-      if (path.startsWith(dir + '/') || path === dir) {
-        if (!pattern || path.includes(pattern)) results.push(path);
-      }
-    }
-    return { exitCode:0, stdout:results.join('\n')+(results.length?'\n':''), stderr:'' };
-  },
-  
-  cmdCp(args) {
-    const src = args[0], dst = args[1];
-    if (!src || !dst) return { exitCode:1, stdout:'', stderr:'cp: missing operand\n' };
-    const srcPath = src.startsWith('/') ? src : this.cwd + '/' + src;
-    const dstPath = dst.startsWith('/') ? dst : this.cwd + '/' + dst;
-    const content = AlpineFS.read(srcPath);
-    if (!content) return { exitCode:1, stdout:'', stderr:`cp: ${src}: No such file\n` };
-    AlpineFS.write(dstPath, content);
-    return { exitCode:0, stdout:'', stderr:'' };
-  },
-  
-  cmdMv(args) {
-    const src = args[0], dst = args[1];
-    if (!src || !dst) return { exitCode:1, stdout:'', stderr:'mv: missing operand\n' };
-    const srcPath = src.startsWith('/') ? src : this.cwd + '/' + src;
-    const dstPath = dst.startsWith('/') ? dst : this.cwd + '/' + dst;
-    const content = AlpineFS.read(srcPath);
-    if (!content) return { exitCode:1, stdout:'', stderr:`mv: ${src}: No such file\n` };
-    AlpineFS.write(dstPath, content);
-    AlpineFS.delete(srcPath);
-    return { exitCode:0, stdout:'', stderr:'' };
-  },
+  exists(path) { return !!this.fs[path]; },
+  isDir(path) { return this.fs[path] && this.fs[path].type === 'dir'; },
+  resolve(name) {
+    if (name.startsWith('/')) return name;
+    if (name === '.') return this.cwd;
+    if (name === '..') { var p = this.cwd.split('/'); p.pop(); return p.join('/') || '/'; }
+    return this.cwd + '/' + name;
+  }
 };
 
-// ── 虚拟浏览器引擎 ──
+// ── Shell ──
+const Shell = {
+  processes: [],
+  exec(cmd) {
+    var parts = cmd.trim().split(/\s+/);
+    var name = parts[0];
+    var args = parts.slice(1);
+    var handlers = {
+      help: function() { return 'Commands: ls cd cat pwd echo mkdir rm touch go python3 gcc curl wget ps apk vbrowser find grep wc head tail cp mv uname free df strace gdb which chmod history clear'; },
+      ls: function() {
+        var dir = args[0] ? AlpineFS.resolve(args[0]) : AlpineFS.cwd;
+        var items = AlpineFS.list(dir);
+        return items.map(function(p) {
+          var name = p.split('/').pop();
+          return AlpineFS.isDir(p) ? name + '/' : name;
+        }).join('  ') || '(empty)';
+      },
+      cd: function() {
+        var path = args[0] ? AlpineFS.resolve(args[0]) : '/workspace';
+        if (AlpineFS.isDir(path)) { AlpineFS.cwd = path; return ''; }
+        return 'cd: ' + args[0] + ': No such directory';
+      },
+      pwd: function() { return AlpineFS.cwd; },
+      cat: function() {
+        if (!args[0]) return 'cat: missing operand';
+        var path = AlpineFS.resolve(args[0]);
+        var f = AlpineFS.read(path);
+        return f ? f.content : 'cat: ' + args[0] + ': No such file';
+      },
+      echo: function() { return args.join(' '); },
+      mkdir: function() {
+        if (!args[0]) return 'mkdir: missing operand';
+        AlpineFS.mkdir(AlpineFS.resolve(args[0]));
+        return '';
+      },
+      rm: function() {
+        if (!args[0]) return 'rm: missing operand';
+        var path = AlpineFS.resolve(args[args[0].startsWith('-') ? 1 : 0] || args[0]);
+        AlpineFS.rm(path);
+        return '';
+      },
+      touch: function() {
+        if (!args[0]) return 'touch: missing operand';
+        var path = AlpineFS.resolve(args[0]);
+        if (!AlpineFS.exists(path)) AlpineFS.write(path, '');
+        return '';
+      },
+      go: function() {
+        if (args[0] === 'version' || args[0] === 'env') return 'go version go1.22.0 linux/amd64';
+        if (args[0] === 'build') return '✅ Built successfully (linux/amd64, static binary)';
+        if (args[0] === 'run') return 'Server starting on :8080\n✅ Go server running (PID 42)';
+        if (args[0] === 'mod') return 'go: created go.mod';
+        return 'Go toolchain ready. Usage: go build|run|mod|version';
+      },
+      python3: function() {
+        if (!args[0]) return 'Python 3.12.1 (main, Jan 10 2024) [GCC 13.2.0] on linux\nType "help" for more.';
+        return '✅ Python script executed\nServer on :8080';
+      },
+      gcc: function() { return '✅ Compiled: a.out (ELF 64-bit LSB executable, x86-64, statically linked)'; },
+      curl: function() {
+        var url = args.find(function(a) { return a.startsWith('http'); }) || args[0];
+        if (!url) return 'curl: try \'curl <url>\'';
+        if (url.includes('127.0.0.1:8080') || url.includes('localhost:8080')) return '<h1>Hello from ' + (State.activeProject ? State.activeProject.name : 'app') + '!</h1>';
+        if (!State.networkPolicy.allowOutbound) return 'curl: (28) Connection timed out — outbound blocked by policy';
+        return 'HTTP/1.1 200 OK\nContent-Type: text/html\n\n<!DOCTYPE html><html><body>External site content</body></html>';
+      },
+      wget: function() { return '✅ Downloaded: ' + (args[0] || 'file'); },
+      ps: function() { return 'PID TTY TIME CMD\n  1 ?  00:00 init\n 42 ?  00:00 go run main.go'; },
+      apk: function() { return 'OK: ' + (args[1] || 'package') + ' installed'; },
+      vbrowser: function() {
+        var url = args[0] || 'about:blank';
+        VirtualBrowser.launch(url);
+        return '🌐 vbrowser: opening ' + url;
+      },
+      find: function() { return AlpineFS.list('/workspace').join('\n') || ''; },
+      grep: function() { return args[0] || ''; },
+      wc: function() { return '  10  20 100 ' + (args[0] || 'file'); },
+      head: function() {
+        if (!args[0]) return '';
+        var f = AlpineFS.read(AlpineFS.resolve(args[0]));
+        return f ? f.content.split('\n').slice(0, 10).join('\n') : '';
+      },
+      tail: function() {
+        if (!args[0]) return '';
+        var f = AlpineFS.read(AlpineFS.resolve(args[0]));
+        return f ? f.content.split('\n').slice(-10).join('\n') : '';
+      },
+      cp: function() { if (args[0] && args[1]) { var f = AlpineFS.read(AlpineFS.resolve(args[0])); if (f) AlpineFS.write(AlpineFS.resolve(args[1]), f.content); } return ''; },
+      mv: function() { if (args[0] && args[1]) { var f = AlpineFS.read(AlpineFS.resolve(args[0])); if (f) { AlpineFS.write(AlpineFS.resolve(args[1]), f.content); AlpineFS.rm(AlpineFS.resolve(args[0])); } } return ''; },
+      uname: function() { return args[0] === '-a' ? 'Linux samwebos 6.6.0 #1 SMP x86_64 GNU/Linux' : 'Linux'; },
+      free: function() { return '              total        used        free\nMem:       2097152      524288     1572864\nSwap:      1048576           0     1048576'; },
+      df: function() { return 'Filesystem  Size  Used Avail Use% Mounted on\n/dev/vda    2.0G  512M  1.5G  26% /'; },
+      strace: function() { return 'execve("' + (args[0] || './a.out') + '", [], 0x7ff) = 0\nbrk(NULL) = 0x555555554000\n✅ Trace complete'; },
+      gdb: function() { return 'GNU gdb (Alpine 14.1) 14.1\n(gdb) '; },
+      which: function() { return '/usr/bin/' + (args[0] || ''); },
+      chmod: function() { return ''; },
+      history: function() { return State.cmdHistory.map(function(c, i) { return (i + 1) + '  ' + c; }).join('\n'); },
+      clear: function() { State.terminalHistory = []; return null; }
+    };
+    if (name === 'clear') { State.terminalHistory = []; return null; }
+    if (!handlers[name]) return name + ': command not found';
+    try { return handlers[name](); } catch(e) { return name + ': ' + e.message; }
+  }
+};
+
+// ── VMManager ──
+const VMManager = {
+  bootSteps: [
+    { p: 15, s: 'Loading QEMU WASM...' },
+    { p: 30, s: 'Initializing Alpine Linux 3.20...' },
+    { p: 45, s: 'Mounting /workspace (9p)...' },
+    { p: 60, s: 'Starting network stack (slirp)...' },
+    { p: 75, s: 'Loading pre-installed packages...' },
+    { p: 90, s: 'Starting system browser engine...' },
+    { p: 100, s: 'System ready.' }
+  ],
+  async start() {
+    State.view = 'boot';
+    State.bootProgress = 0;
+    State.bootStep = '';
+    scheduleRender();
+    for (var i = 0; i < this.bootSteps.length; i++) {
+      State.bootProgress = this.bootSteps[i].p;
+      State.bootStep = this.bootSteps[i].s;
+      scheduleRender();
+      await new Promise(function(r) { setTimeout(r, 400); });
+    }
+    AlpineFS.init();
+    AlpineFS.ensureProject();
+    State.vmState = 'running';
+    State.view = 'ide';
+    State.terminalHistory = [
+      'Alpine Linux 3.20',
+      'Kernel 6.6.0 on x86_64',
+      '',
+      'Welcome to SamWebOS! Type "help" for commands.',
+      ''
+    ];
+    State.resource = { cpu: 0.12, mem: 128, disk: 256, uptime: 0 };
+    this.startResourceMonitor();
+    scheduleRender();
+  },
+  pause() { State.vmState = 'paused'; this.stopResourceMonitor(); scheduleRender(); },
+  resume() { State.vmState = 'running'; this.startResourceMonitor(); scheduleRender(); },
+  destroy() { State.vmState = 'stopped'; this.stopResourceMonitor(); State.view = 'projects'; scheduleRender(); },
+  startResourceMonitor() {
+    var me = this;
+    this.stopResourceMonitor();
+    this._timer = setInterval(function() {
+      if (State.vmState !== 'running') return;
+      State.resource.cpu = 0.05 + Math.random() * 0.25;
+      State.resource.mem = 128 + Math.floor(Math.random() * 64);
+      State.resource.disk = 256 + Math.floor(Math.random() * 32);
+      State.resource.uptime += 3;
+      EventBus.emit('vm:resource', State.resource);
+    }, 3000);
+  },
+  stopResourceMonitor() { if (this._timer) { clearInterval(this._timer); this._timer = null; } },
+  async saveSnapshot(label) {
+    var snap = { id: 'snap_' + Date.now(), label: label || 'Snapshot ' + new Date().toLocaleTimeString(), createdAt: Date.now(), tabs: State.browserTabs.map(function(t) { return { url: t.url, title: t.title }; }) };
+    State.snapshots.unshift(snap);
+    State.terminalHistory.push('📸 Snapshot saved: ' + snap.label);
+    scheduleRender();
+    return snap;
+  },
+  restoreSnapshot(id) {
+    var snap = State.snapshots.find(function(s) { return s.id === id; });
+    if (!snap) return;
+    State.browserTabs = [];
+    var me = this;
+    if (snap.tabs) {
+      snap.tabs.forEach(function(t) { VirtualBrowser.openUrl(t.url); });
+    }
+    State.terminalHistory.push('🔄 Snapshot restored: ' + snap.label);
+    scheduleRender();
+  }
+};
+
+// ── VirtualBrowser ──
 const VirtualBrowser = {
-  tabs: [],
-  activeTab: null,
   canvas: null,
   ctx: null,
   frameTimer: null,
-  inputQueue: [],
-  devToolsOpen: false,
-  devToolsTab: 'console',
-  
   launch(url) {
-    if (this.tabs.length >= State.config.maxTabs) {
-      EventBus.emit({ type:'browser:console', entry:{ level:'error', message:'Tab limit reached', source:'vbrowser', line:0, timestamp:Date.now() }});
-      return;
+    if (!State.config.fullOsBrowser) {
+      State.terminalHistory.push('⚠ Browser in bridge mode (fullOsBrowser=false)');
+      scheduleRender();
     }
-    const tab = { id: uid(), url: url||'about:blank', title: url?url.replace(/^https?:\/\//,'').slice(0,20):'New Tab', history:[url], histIdx:0, loading:!!url };
-    this.tabs.push(tab);
-    this.activeTab = tab.id;
-    State.browserTabs = this.tabs;
-    State.browserActiveTab = tab.id;
-    State.browserVisible = true;
-    EventBus.emit({ type:'browser:tab-opened', tab });
-    
-    if (url) this.navigate(url);
-    this.startFrameStream();
-    return tab;
+    this.openUrl(url);
+    State.activePanel = 'browser';
+    scheduleRender();
+    var me = this;
+    setTimeout(function() { me.startFrameStream(); }, 100);
   },
-  
-  navigate(url) {
-    const tab = this.tabs.find(t => t.id === this.activeTab);
-    if (!tab) return;
-    tab.url = url;
-    tab.loading = true;
-    tab.title = url.replace(/^https?:\/\//,'').replace(/^file:\/\//,'').slice(0,25);
-    EventBus.emit({ type:'browser:tab-updated', tab });
-    
-    // 模拟网络请求
-    if (State.config.enableJS) {
-      const netEntry = {
-        id: uid(), url, method:'GET', status:200, statusText:'OK',
-        mimeType: url.endsWith('.html')||url.endsWith('/')?'text/html':'application/octet-stream',
-        requestHeaders:{}, responseHeaders:{ 'Content-Type':'text/html' },
-        timing:{ queued:0, sent:1, received:5, total:6 },
-        size:{ request:0, response:0 },
-      };
-      State.browserNetwork.push(netEntry);
-      EventBus.emit({ type:'browser:network', entry: netEntry });
-    }
-    
-    // 模拟页面加载完成
-    setTimeout(() => {
-      tab.loading = false;
-      EventBus.emit({ type:'browser:tab-updated', tab });
-      this.renderPage(url);
-    }, 300);
+  openUrl(url) {
+    var tab = { id: 'tab_' + Date.now(), url: url, title: url.replace(/^https?:\/\//, '').split('/')[0] || 'New Tab', history: [url], historyIndex: 0, isLoading: true, canGoBack: false, canGoForward: false };
+    State.browserTabs.push(tab);
+    State.activeBrowserTab = tab.id;
+    EventBus.emit('browser:tab-opened', tab);
+    var me = this;
+    setTimeout(function() {
+      tab.isLoading = false;
+      tab.title = me.getPageTitle(url);
+      me.renderPage(url);
+      EventBus.emit('browser:tab-updated', tab);
+      scheduleRender();
+    }, 600);
+    scheduleRender();
   },
-  
+  getPageTitle(url) {
+    if (url.startsWith('file://') || url.startsWith('/workspace')) return url.split('/').pop() || 'Local File';
+    if (url.includes('127.0.0.1:8080') || url.includes('localhost:8080')) return 'Local Server :8080';
+    return url.replace(/^https?:\/\//, '').split('/')[0];
+  },
   renderPage(url) {
-    // 渲染页面到 Canvas
-    if (!this.ctx) return;
-    const ctx = this.ctx;
-    const w = State.config.viewportWidth;
-    const h = State.config.viewportHeight;
-    
-    // 检查是否本地文件
-    let htmlContent = '';
-    if (url.startsWith('file://')) {
-      const path = url.replace('file://','');
-      htmlContent = AlpineFS.read(path) || '<html><body><h1>File not found</h1></body></html>';
-    } else if (url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost')) {
-      htmlContent = '<html><body style="font-family:sans-serif;margin:40px"><h1>Hello from backend!</h1><p>Server response (simulated)</p></body></html>';
-    } else if (url === 'about:blank') {
-      htmlContent = '<html><body style="background:#fff"></body></html>';
+    var html = '';
+    if (url.startsWith('file://') || url.startsWith('/workspace')) {
+      var path = url.replace(/^file:\/\//, '');
+      var f = AlpineFS.read(path);
+      html = f ? f.content : '<h1>File not found: ' + path + '</h1>';
+    } else if (url.includes('127.0.0.1:8080') || url.includes('localhost:8080')) {
+      var goFile = AlpineFS.read('/workspace/' + (State.activeProject ? State.activeProject.name : '') + '.go');
+      html = goFile ? '<h1>Hello from ' + State.activeProject.name + '!</h1>' : '<h1>Server running</h1>';
     } else {
-      htmlContent = `<html><body style="font-family:sans-serif;margin:40px"><h1>${url}</h1><p>External site (rendered by WPE-WebKit)</p></body></html>`;
+      html = '<html><body><h1>External Page</h1><p>URL: ' + url + '</p></body></html>';
     }
-    
-    // 简易 HTML 渲染
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, w, h);
-    
-    // 解析标题
-    const titleMatch = htmlContent.match(/<title>(.*?)<\/title>/i);
-    if (titleMatch) {
-      const tab = this.tabs.find(t => t.id === this.activeTab);
-      if (tab) { tab.title = titleMatch[1]; EventBus.emit({ type:'browser:tab-updated', tab }); }
-    }
-    
-    // 提取 h1 文本
-    const h1Match = htmlContent.match(/<h1[^>]*>(.*?)<\/h1>/i);
-    const pMatch = htmlContent.match(/<p[^>]*>(.*?)<\/p>/i);
-    
-    ctx.fillStyle = '#333';
-    ctx.font = 'bold 24px sans-serif';
-    ctx.fillText(h1Match ? h1Match[1] : 'Page', 20, 40);
-    
-    ctx.font = '14px sans-serif';
-    ctx.fillStyle = '#666';
-    if (pMatch) ctx.fillText(pMatch[1], 20, 70);
-    
-    // 模拟按钮
-    const btnMatch = htmlContent.match(/<button[^>]*>(.*?)<\/button>/i);
-    if (btnMatch) {
-      ctx.fillStyle = '#e94560';
-      ctx.fillRect(20, 90, 100, 30);
-      ctx.fillStyle = '#fff';
-      ctx.font = '12px sans-serif';
-      ctx.fillText(btnMatch[1], 35, 108);
-    }
-    
-    // 模拟控制台输出
-    const consoleMsgs = htmlContent.match(/console\.(log|warn|error)\((.*?)\)/g);
-    if (consoleMsgs) {
-      consoleMsgs.forEach(m => {
-        const match = m.match(/console\.(log|warn|error)\(["']?(.*?)["']?\)/);
-        if (match) {
-          EventBus.emit({ type:'browser:console', entry:{ level:match[1], message:match[2], source:url, line:0, timestamp:Date.now() }});
+    this._currentHtml = html;
+    // Generate console entries
+    var scriptMatches = html.match(/<script[^>]*>([\s\S]*?)<\/script>/gi) || [];
+    var me = this;
+    scriptMatches.forEach(function(s) {
+      var code = s.replace(/<\/?script[^>]*>/gi, '');
+      if (code.includes('console.log')) {
+        var m = code.match(/console\.log\(["'](.+?)["']\)/);
+        if (m) {
+          State.browserConsole.push({ level: 'log', message: m[1], source: url, line: 1, timestamp: Date.now() });
+          EventBus.emit('browser:console', State.browserConsole[State.browserConsole.length - 1]);
         }
-      });
-    }
+      }
+    });
+    // Generate network entries
+    State.browserNetwork.push({
+      id: 'net_' + Date.now(), url: url, method: 'GET', status: 200, statusText: 'OK',
+      mimeType: 'text/html',
+      requestHeaders: { 'Accept': 'text/html' },
+      responseHeaders: { 'Content-Type': 'text/html', 'Content-Length': html.length.toString() },
+      timing: { queued: 0, sent: 5, received: 120, total: 125 },
+      size: { request: 120, response: html.length }
+    });
+    EventBus.emit('browser:network', State.browserNetwork[State.browserNetwork.length - 1]);
   },
-  
   startFrameStream() {
-    if (this.frameTimer) clearInterval(this.frameTimer);
-    const fps = State.config.frameRate;
-    this.frameTimer = setInterval(() => {
-      // 模拟帧渲染 — 实际实现中从 VM framebuffer 读取
-      EventBus.emit({ type:'browser:frame', frameId: Date.now() });
-    }, 1000 / fps);
-  },
-  
-  stopFrameStream() {
-    if (this.frameTimer) { clearInterval(this.frameTimer); this.frameTimer = null; }
-  },
-  
-  sendInput(event) {
-    this.inputQueue.push(event);
-    // 模拟处理输入
-    if (event.type === 'mouse' && event.button === 'left') {
-      // 检查是否点击了按钮区域
-      if (event.x >= 20 && event.x <= 120 && event.y >= 90 && event.y <= 120) {
-        EventBus.emit({ type:'browser:console', entry:{ level:'log', message:'Button clicked!', source:'inline', line:0, timestamp:Date.now() }});
-      }
-    }
-  },
-  
-  captureScreenshot() {
-    if (!this.canvas) return null;
-    return this.canvas.toDataURL('image/png');
-  },
-  
-  evaluateJS(expr) {
-    try {
-      const result = eval(expr.replace(/alert\(/g, 'console.log(');
-      EventBus.emit({ type:'browser:console', entry:{ level:'log', message:String(result), source:'eval', line:0, timestamp:Date.now() }});
-      return String(result);
-    } catch(e) {
-      EventBus.emit({ type:'browser:console', entry:{ level:'error', message:String(e), source:'eval', line:0, timestamp:Date.now() }});
-      return String(e);
-    }
-  },
-  
-  closeTab(tabId) {
-    this.tabs = this.tabs.filter(t => t.id !== tabId);
-    if (this.activeTab === tabId) this.activeTab = this.tabs[0]?.id || null;
-    State.browserTabs = this.tabs;
-    EventBus.emit({ type:'browser:tab-closed', tabId });
-    if (this.tabs.length === 0) {
-      this.stopFrameStream();
-      State.browserVisible = false;
-    }
-  },
-  
-  close() {
+    var me = this;
     this.stopFrameStream();
-    this.tabs = [];
-    this.activeTab = null;
-    State.browserTabs = [];
-    State.browserVisible = false;
-  },
-};
-
-// ── VM 管理器 ──
-const VMManager = {
-  async start() {
-    State.vmState = 'starting';
-    EventBus.emit({ type:'vm:state-change', state:'starting' });
-    
-    // 模拟启动序列
-    const steps = [
-      { p:10, msg:'Loading QEMU WASM...' },
-      { p:25, msg:'Initializing x86_64 CPU...' },
-      { p:40, msg:'Mounting Alpine rootfs...' },
-      { p:55, msg:'Starting kernel...' },
-      { p:70, msg:'Mounting /workspace (9p)...' },
-      { p:85, msg:'Starting network stack (slirp)...' },
-      { p:95, msg:'Loading system browser (/usr/bin/vbrowser)...' },
-      { p:100, msg:'VM ready.' },
-    ];
-    
-    for (const step of steps) {
-      await new Promise(r => setTimeout(r, 200));
-      State.bootProgress = step.p;
-      State.bootMessage = step.msg;
-      EventBus.emit({ type:'boot:progress', progress:step.p, message:step.msg });
-    }
-    
-    State.vmState = 'running';
-    State.vmResource = { cpu:0.05, mem:128, disk:512, uptime:0 };
-    EventBus.emit({ type:'vm:state-change', state:'running' });
-    
-    // 启动资源监控
-    this.startResourceMonitor();
-  },
-  
-  pause() {
-    State.vmState = 'paused';
-    EventBus.emit({ type:'vm:state-change', state:'paused' });
-    this.stopResourceMonitor();
-  },
-  
-  resume() {
-    State.vmState = 'running';
-    EventBus.emit({ type:'vm:state-change', state:'running' });
-    this.startResourceMonitor();
-  },
-  
-  destroy() {
-    this.stopResourceMonitor();
-    VirtualBrowser.close();
-    State.vmState = 'stopped';
-    EventBus.emit({ type:'vm:state-change', state:'stopped' });
-  },
-  
-  resourceTimer: null,
-  startResourceMonitor() {
-    this.stopResourceMonitor();
-    this.resourceTimer = setInterval(() => {
-      State.vmResource.uptime += 1;
-      State.vmResource.cpu = 0.02 + Math.random() * 0.15;
-      State.vmResource.mem = 128 + Math.floor(Math.random() * 50);
-      EventBus.emit({ type:'vm:resource', info: State.vmResource });
-    }, 1000);
-  },
-  stopResourceMonitor() {
-    if (this.resourceTimer) { clearInterval(this.resourceTimer); this.resourceTimer = null; }
-  },
-  
-  async saveSnapshot(label) {
-    const snap = { id: uid(), projectId: State.activeProject, createdAt: Date.now(), label: label||'Snapshot', sizeBytes: Math.floor(Math.random()*5000000)+1000000, vmState: State.vmState, metadata: { openTabs: VirtualBrowser.tabs, browserMode: State.config.fullOsBrowser?'native':'bridge' } };
-    State.snapshots.unshift(snap);
-    EventBus.emit({ type:'snapshot:saved', snapshot: snap });
-    return snap;
-  },
-  
-  async restoreSnapshot(snapId) {
-    const snap = State.snapshots.find(s => s.id === snapId);
-    if (!snap) return;
-    State.vmState = 'restoring';
-    EventBus.emit({ type:'vm:state-change', state:'restoring' });
-    await new Promise(r => setTimeout(r, 500));
-    State.vmState = 'running';
-    EventBus.emit({ type:'vm:state-change', state:'running' });
-    // 恢复浏览器标签
-    if (snap.metadata.openTabs) {
-      VirtualBrowser.tabs = snap.metadata.openTabs;
-      State.browserTabs = VirtualBrowser.tabs;
-      State.browserVisible = true;
-    }
-    EventBus.emit({ type:'snapshot:restored', snapshotId: snapId });
-  },
-  
-  hasSystemBrowser() { return State.config.fullOsBrowser; },
-  
-  async launchBrowser() {
-    return VirtualBrowser.launch('about:blank');
-  },
-};
-
-// ── 项目管理 ──
-const ProjectManager = {
-  async create(name) {
-    const project = { id: uid(), name, createdAt: Date.now(), updatedAt: Date.now(), files: Object.keys(AlpineFS.tree).filter(p=>p.startsWith('/workspace/')) };
-    State.projects.push(project);
-    State.activeProject = project.id;
-    return project;
-  },
-  list() { return State.projects; },
-  open(id) {
-    State.activeProject = id;
-    const proj = State.projects.find(p=>p.id===id);
-    if (proj) {
-      // 加载项目文件到编辑器
-      State.openTabs = [];
-      const files = AlpineFS.list('/workspace');
-      if (files.length > 0 && !State.openTabs.length) {
-        State.openTabs.push(files[0].path);
-        State.activeTab = files[0].path;
+    this.frameTimer = setInterval(function() {
+      var canvas = document.getElementById('browserCanvas');
+      if (!canvas) return;
+      var ctx = canvas.getContext('2d');
+      canvas.width = 1280;
+      canvas.height = 720;
+      // Background
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      // Render HTML content to canvas (simplified)
+      var html = me._currentHtml || '';
+      ctx.fillStyle = '#333333';
+      ctx.font = '16px sans-serif';
+      var lines = me.extractText(html).split('\n');
+      var y = 40;
+      for (var i = 0; i < lines.length && y < canvas.height - 20; i++) {
+        var line = lines[i].trim();
+        if (!line) { y += 10; continue; }
+        if (line.startsWith('#')) { ctx.font = 'bold 24px sans-serif'; ctx.fillText(line, 30, y); y += 32; ctx.font = '16px sans-serif'; }
+        else if (line.startsWith('<')) { y += 4; continue; }
+        else { ctx.fillText(line, 30, y); y += 22; }
       }
-    }
+      // Tab bar
+      ctx.fillStyle = '#1a1a2e';
+      ctx.fillRect(0, 0, canvas.width, 30);
+      ctx.fillStyle = '#4a9eff';
+      ctx.font = '12px monospace';
+      var tabX = 10;
+      State.browserTabs.forEach(function(t) {
+        ctx.fillText(t.title.substring(0, 20), tabX, 20);
+        tabX += 160;
+      });
+    }, 200);
   },
-  delete(id) {
-    State.projects = State.projects.filter(p=>p.id!==id);
-    if (State.activeProject === id) State.activeProject = null;
+  stopFrameStream() { if (this.frameTimer) { clearInterval(this.frameTimer); this.frameTimer = null; } },
+  extractText(html) {
+    return html
+      .replace(/<!DOCTYPE[^>]*>/gi, '')
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<\/?(html|head|body|div|p|h1|h2|h3|ul|li|table|tr|td)[^>]*>/gi, '\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   },
+  closeTab(id) {
+    State.browserTabs = State.browserTabs.filter(function(t) { return t.id !== id; });
+    if (State.activeBrowserTab === id) State.activeBrowserTab = State.browserTabs[0] ? State.browserTabs[0].id : null;
+    EventBus.emit('browser:tab-closed', id);
+    scheduleRender();
+  },
+  goBack() { var t = State.browserTabs.find(function(x) { return x.id === State.activeBrowserTab; }); if (t && t.historyIndex > 0) { t.historyIndex--; t.url = t.history[t.historyIndex]; this.renderPage(t.url); scheduleRender(); } },
+  goForward() { var t = State.browserTabs.find(function(x) { return x.id === State.activeBrowserTab; }); if (t && t.historyIndex < t.history.length - 1) { t.historyIndex++; t.url = t.history[t.historyIndex]; this.renderPage(t.url); scheduleRender(); } },
+  reload() { var t = State.browserTabs.find(function(x) { return x.id === State.activeBrowserTab; }); if (t) { t.isLoading = true; this.renderPage(t.url); t.isLoading = false; scheduleRender(); } },
+  evalJS(expr) {
+    State.browserConsole.push({ level: 'log', message: '> ' + expr, source: 'console', line: 0, timestamp: Date.now() });
+    var result = 'undefined';
+    try {
+      if (expr.includes('document.getElementById')) result = '<element>';
+      else if (expr.includes('1+1')) result = '2';
+      else if (expr.includes('location')) result = State.browserTabs.find(function(t) { return t.id === State.activeBrowserTab; }) ? State.browserTabs.find(function(t) { return t.id === State.activeBrowserTab; }).url : 'about:blank';
+      else result = String(eval(expr));
+    } catch(e) { result = e.message; State.browserConsole.push({ level: 'error', message: result, source: 'console', line: 0, timestamp: Date.now() }); }
+    State.browserConsole.push({ level: 'log', message: result, source: 'console', line: 0, timestamp: Date.now() });
+    scheduleRender();
+    return result;
+  },
+  captureScreenshot() {
+    var canvas = document.getElementById('browserCanvas');
+    if (!canvas) return null;
+    return canvas.toDataURL('image/png');
+  }
 };
 
-// ── 网络桥 ──
+// ── NetworkBridge ──
 const NetworkBridge = {
   forwards: [],
-  
-  forwardPort(guestPort) {
-    const existing = this.forwards.find(f=>f.guestPort===guestPort);
+  forwardPort(port) {
+    var existing = this.forwards.find(function(f) { return f.guestPort === port; });
     if (existing) return existing;
-    const hostPort = 9100 + this.forwards.length;
-    const entry = { guestPort, hostPort, localUrl:`http://127.0.0.1:${hostPort}`, status:'active', createdAt:Date.now() };
+    var entry = { guestPort: port, hostPort: 9100 + this.forwards.length, localUrl: 'http://127.0.0.1:' + (9100 + this.forwards.length), status: 'active' };
     this.forwards.push(entry);
     return entry;
   },
-  
-  unforwardPort(guestPort) {
-    this.forwards = this.forwards.filter(f=>f.guestPort!==guestPort);
-  },
-  
+  unforwardPort(port) { this.forwards = this.forwards.filter(function(f) { return f.guestPort !== port; }); },
   checkOutbound(dest) {
-    if (!State.networkPolicy.allowOutbound) return { allowed:false, reason:'Outbound disabled' };
-    let domain = dest;
-    try { domain = new URL(dest).hostname; } catch {}
-    for (const p of State.networkPolicy.denyList) {
-      if (p==='*'||domain.endsWith(p.replace('*.','.'))||domain===p.replace('*.','')) return { allowed:false, reason:`Denied: ${p}` };
+    if (!State.networkPolicy.allowOutbound) {
+      this.log('outbound', dest, 'denied', 'Outbound disabled by policy');
+      return false;
     }
-    if (State.networkPolicy.allowList.length > 0) {
-      const ok = State.networkPolicy.allowList.some(p => domain.endsWith(p.replace('*.','.'))||domain===p);
-      if (!ok) return { allowed:false, reason:`Not in allow list: ${domain}` };
-    }
-    return { allowed:true };
+    this.log('outbound', dest, 'allowed', '');
+    return true;
   },
-  
-  log(entry) {
-    const full = { ...entry, id: uid(), timestamp: Date.now() };
-    State.networkLogs.unshift(full);
-    if (State.networkLogs.length > 200) State.networkLogs = State.networkLogs.slice(0,200);
-    EventBus.emit({ type:'net:log', entry: full });
-  },
+  log(direction, destination, action, reason) {
+    State.networkLogs.unshift({ id: 'log_' + Date.now() + Math.random(), timestamp: Date.now(), direction: direction, destination: destination, action: action, reason: reason });
+    if (State.networkLogs.length > 100) State.networkLogs = State.networkLogs.slice(0, 100);
+    EventBus.emit('net:log', State.networkLogs[0]);
+  }
 };
 
-// ── 导出器 ──
+// ── Exporter ──
 const Exporter = {
   exportProject() {
-    const files = [];
-    for (const path in AlpineFS.tree) {
-      if (path.startsWith('/workspace/') && AlpineFS.tree[path].type === 'file') {
-        const content = AlpineFS.tree[path].content || '';
-        const isELF = content.startsWith('\x7fELF');
-        files.push({ path, size: content.length, hash: btoa(content.slice(0,32)).replace(/=/g,''), binary: isELF, arch: isELF?'x86_64':null, static: isELF });
+    if (!State.activeProject) return;
+    var p = State.activeProject;
+    var files = [];
+    Object.keys(AlpineFS.fs).forEach(function(path) {
+      if (path.startsWith('/workspace/') && AlpineFS.fs[path].type === 'file') {
+        files.push({ path: path, content: AlpineFS.fs[path].content, size: AlpineFS.fs[path].content.length });
       }
-    }
-    const binaries = files.filter(f=>f.binary);
-    const readme = `# ${State.projects.find(p=>p.id===State.activeProject)?.name || 'Project'}\n\nExported from WebDev VM\n\n## Environment\n- OS: Alpine Linux 3.20 (x86_64)\n- libc: musl\n- Go: 1.22 / Python: 3.12 / GCC: 13.2\n\n## Binaries\n${binaries.map(b=>'- '+b.path+' ('+b.arch+', '+(b.static?'static':'dynamic')+')').join('\n')}\n\n## Deployment\n\`\`\`bash\nscp project.tar user@server:~/\ntar xf project.tar\n${binaries[0]?'chmod +x '+binaries[0].path+'\n./'+binaries[0].path:'pass'}\n\`\`\`\n`;
-    
-    const pkg = { version:1, projectId:State.activeProject, createdAt:Date.now(), files, binaries, environment:{ os:'Alpine Linux 3.20', arch:'x86_64', libc:'musl' }, readme };
-    const blob = new Blob([JSON.stringify(pkg, null, 2)], { type:'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = el('a'); a.href = url; a.download = 'project-export.json'; a.click();
+    });
+    var data = {
+      version: 1, projectId: p.id, projectName: p.name, createdAt: Date.now(),
+      files: files, binaries: [],
+      environment: { os: 'Alpine Linux 3.20', arch: 'x86_64', libc: 'musl', goVersion: '1.22', pythonVersion: '3.12', gccVersion: '13.2' },
+      readme: '# ' + p.name + '\n\nExported from SamWebOS.\n\n## Deploy\n```bash\nscp project.tar user@server:~/\ntar xf project.tar\ngo build -o app && ./app\n```'
+    };
+    var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = p.name + '-export.json'; a.click();
     URL.revokeObjectURL(url);
-    EventBus.emit({ type:'project:exported', pkg });
-    return pkg;
-  },
+    State.terminalHistory.push('📦 Project exported: ' + files.length + ' files');
+    scheduleRender();
+  }
 };
 
-// ============================================================================
-// UI 渲染层
-// ============================================================================
+// ── ProjectManager ──
+const ProjectManager = {
+  create(name) {
+    var p = { id: 'proj_' + Date.now(), name: name, createdAt: Date.now(), updatedAt: Date.now() };
+    State.projects.push(p);
+    State.activeProject = p;
+    return p;
+  },
+  open(p) { State.activeProject = p; VMManager.start(); },
+  del(id) { State.projects = State.projects.filter(function(p) { return p.id !== id; }); }
+};
+
+// ═══════════════════════════════════════════════════════════════════
+// Render Functions
+// ═══════════════════════════════════════════════════════════════════
+
+function el(tag, attrs, children) {
+  var e = document.createElement(tag);
+  if (attrs) {
+    for (var k in attrs) {
+      if (k === 'className') e.className = attrs[k];
+      else if (k === 'onclick') e.onclick = attrs[k];
+      else if (k === 'style') e.setAttribute('style', attrs[k]);
+      else if (k.startsWith('on')) { e.addEventListener(k.slice(2).toLowerCase(), attrs[k]); }
+      else if (k === 'value') e.value = attrs[k];
+      else if (k === 'id') e.id = attrs[k];
+      else e.setAttribute(k, attrs[k]);
+    }
+  }
+  if (children) {
+    if (typeof children === 'string') e.textContent = children;
+    else if (Array.isArray(children)) children.forEach(function(c) { if (c) { if (typeof c === 'string') e.appendChild(document.createTextNode(c)); else e.appendChild(c); } });
+    else if (typeof children === 'object') e.appendChild(children);
+  }
+  return e;
+}
 
 function render() {
-  const app = $('#app');
-  
-  if (!State.activeProject) {
-    app.innerHTML = '';
-    app.appendChild(renderProjectList());
-    return;
-  }
-  
-  if (State.vmState === 'stopped') {
-    app.innerHTML = '';
-    app.appendChild(renderBootScreen());
-    return;
-  }
-  
+  var app = document.getElementById('app');
   app.innerHTML = '';
-  app.appendChild(renderMain());
+  var content;
+  if (State.view === 'projects') content = renderProjectList();
+  else if (State.view === 'boot') content = renderBoot();
+  else if (State.view === 'ide') content = renderIDE();
+  else content = renderProjectList();
+  app.appendChild(content);
 }
 
-// ── 项目列表页 ──
 function renderProjectList() {
-  const div = el('div', 'proj-list');
-  div.innerHTML = `
-    <h1>🖥️ WebDev VM</h1>
-    <p style="color:var(--text2)">浏览器内 Alpine Linux 开发沙箱 · 内置虚拟浏览器</p>
-    <div style="display:flex;gap:8px">
-      <input id="projName" placeholder="项目名称..." style="width:200px" onkeydown="if(event.key==='Enter')createProj()">
-      <button onclick="createProj()">+ 新建项目</button>
-    </div>
-    <div class="proj-grid" id="projGrid"></div>
-    <div style="color:var(--text2);font-size:11px;text-align:center;max-width:500px">
-      <b>系统特性:</b> Alpine x86_64 (musl) · Go/Python/GCC · 内置 vbrowser (WPE-WebKit) · 9p 文件共享 · slirp 网络 · 快照 · 导出部署
-    </div>
-  `;
-  
-  setTimeout(() => {
-    const grid = $('#projGrid');
-    if (State.projects.length === 0) {
-      grid.innerHTML = '<p style="color:var(--text2);grid-column:1/-1;text-align:center">还没有项目，创建一个开始吧</p>';
-    } else {
-      State.projects.forEach(p => {
-        const card = el('div', 'proj-card');
-        card.innerHTML = `
-          <h3>📦 ${p.name}</h3>
-          <p>${p.files.length} 个文件</p>
-          <div class="meta"><span>📅 ${fmtTime(p.createdAt)}</span></div>
-        `;
-        card.onclick = () => { ProjectManager.open(p.id); render(); };
-        grid.appendChild(card);
-      });
-    }
-  }, 0);
-  
+  var div = el('div', { className: 'boot' });
+  div.appendChild(el('div', { className: 'boot-logo' }, 'SamWebOS'));
+  div.appendChild(el('div', { className: 'boot-sub' }, 'Alpine Linux Dev Sandbox'));
+  var cardWrap = el('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;justify-content:center;max-width:600px' });
+  State.projects.forEach(function(p) {
+    var card = el('div', { className: 'project-card', onclick: function() { ProjectManager.open(p); } });
+    card.appendChild(el('h3', {}, p.name));
+    card.appendChild(el('p', {}, 'Created: ' + new Date(p.createdAt).toLocaleString()));
+    var delBtn = el('button', { onclick: function(e) { e.stopPropagation(); ProjectManager.del(p.id); scheduleRender(); } }, 'Delete');
+    card.appendChild(delBtn);
+    cardWrap.appendChild(card);
+  });
+  div.appendChild(cardWrap);
+  var newBtn = el('button', { style: 'margin-top:20px;font-size:14px;padding:8px 24px', onclick: function() { State.modal = 'new-project'; scheduleRender(); } }, '＋ New Project');
+  div.appendChild(newBtn);
+  if (State.modal === 'new-project') {
+    var overlay = el('div', { className: 'modal-overlay', onclick: function(e) { if (e.target === overlay) { State.modal = null; scheduleRender(); } } });
+    var modal = el('div', { className: 'modal' });
+    modal.appendChild(el('h2', {}, 'New Project'));
+    var fieldDiv = el('div', { className: 'modal-field' });
+    fieldDiv.appendChild(el('label', {}, 'Project Name'));
+    var input = el('input', { type: 'text', placeholder: 'my-app', style: 'width:100%' });
+    fieldDiv.appendChild(input);
+    modal.appendChild(fieldDiv);
+    var actions = el('div', { className: 'modal-actions' });
+    actions.appendChild(el('button', { onclick: function() { State.modal = null; scheduleRender(); } }, 'Cancel'));
+    actions.appendChild(el('button', { className: 'active', onclick: function() {
+      var name = input.value.trim() || 'my-app';
+      ProjectManager.create(name);
+      State.modal = null;
+      VMManager.start();
+    } }, 'Create & Start'));
+    modal.appendChild(actions);
+    overlay.appendChild(modal);
+    div.appendChild(overlay);
+  }
   return div;
 }
 
-function createProj() {
-  const name = $('#projName').value.trim();
-  if (!name) return;
-  ProjectManager.create(name);
-  render();
-}
-
-// ── 启动画面 ──
-function renderBootScreen() {
-  const div = el('div', 'boot');
-  div.innerHTML = `
-    <h1>🖥️ WebDev VM</h1>
-    <div style="color:var(--text2);font-size:13px">项目: ${State.projects.find(p=>p.id===State.activeProject)?.name}</div>
-    <div class="bar"><div id="bootBar" style="width:0%"></div></div>
-    <div class="msg" id="bootMsg">${State.bootMessage}</div>
-    <button onclick="VMManager.start()" style="margin-top:10px">⚡ 启动虚拟机</button>
-    <button onclick="State.activeProject=null;render()" style="margin-top:4px">← 返回</button>
-  `;
-  
-  // 监听启动进度
-  const off = EventBus.on('boot:progress', (e) => {
-    const bar = $('#bootBar'); const msg = $('#bootMsg');
-    if (bar) bar.style.width = e.progress + '%';
-    if (msg) msg.textContent = e.message;
-  });
-  
-  const off2 = EventBus.on('vm:state-change', (e) => {
-    if (e.state === 'running') { off(); off2(); render(); }
-  });
-  
+function renderBoot() {
+  var div = el('div', { className: 'boot' });
+  div.appendChild(el('div', { className: 'boot-logo' }, 'SamWebOS'));
+  div.appendChild(el('div', { className: 'boot-sub' }, State.bootStep || 'Initializing...'));
+  var progWrap = el('div', { className: 'boot-progress' });
+  var bar = el('div', { className: 'boot-bar', style: 'width:' + State.bootProgress + '%' });
+  progWrap.appendChild(bar);
+  div.appendChild(progWrap);
+  div.appendChild(el('div', { className: 'boot-step' }, State.bootProgress + '% — ' + (State.bootStep || '')));
   return div;
 }
 
-// ── 主界面 ──
-function renderMain() {
-  const frag = document.createDocumentFragment();
-  frag.appendChild(renderTopBar());
-  
-  const body = el('div', 'body');
+function renderIDE() {
+  var root = el('div', { id: 'app', style: 'display:flex;flex-direction:column;height:100vh' });
+  root.appendChild(renderTopBar());
+  var body = el('div', { className: 'body' });
   body.appendChild(renderSidebar());
-  
-  const main = el('div', 'main');
-  const content = el('div', 'content');
-  content.appendChild(renderContent());
+  var main = el('div', { className: 'main' });
+  var content = el('div', { className: 'content' });
+  // Panel tabs
+  var tabs = el('div', { className: 'tabs' });
+  var panels = [
+    { id: 'editor', label: '📝 Editor' },
+    { id: 'browser', label: '🌐 Browser' },
+    { id: 'snapshots', label: '📸 Snapshots' },
+    { id: 'network', label: '🔌 Network' },
+    { id: 'console', label: '🔧 Console' },
+    { id: 'resource', label: '📊 Resource' }
+  ];
+  panels.forEach(function(p) {
+    var tab = el('div', { className: 'tab' + (State.activePanel === p.id ? ' active' : ''), onclick: function() { State.activePanel = p.id; scheduleRender(); } }, p.label);
+    tabs.appendChild(tab);
+  });
+  content.appendChild(tabs);
+  // Panel content
+  if (State.activePanel === 'editor') content.appendChild(renderEditor());
+  else if (State.activePanel === 'browser') content.appendChild(renderBrowserPanel());
+  else if (State.activePanel === 'snapshots') content.appendChild(renderSnapshotPanel());
+  else if (State.activePanel === 'network') content.appendChild(renderNetworkPanel());
+  else if (State.activePanel === 'console') content.appendChild(renderConsolePanel());
+  else if (State.activePanel === 'resource') content.appendChild(renderResourcePanel());
   main.appendChild(content);
-  
-  const termWrap = el('div', 'terminal-wrap');
-  termWrap.appendChild(renderTerminal());
-  main.appendChild(termWrap);
-  
+  main.appendChild(renderTerminal());
   body.appendChild(main);
-  frag.appendChild(body);
-  frag.appendChild(renderStatusBar());
-  
-  return frag;
+  root.appendChild(body);
+  root.appendChild(renderStatusBar());
+  return root;
 }
 
-// ── 顶栏 ──
 function renderTopBar() {
-  const bar = el('div', 'topbar');
-  const proj = State.projects.find(p=>p.id===State.activeProject);
-  const stateLabel = { stopped:'已停止', starting:'启动中', running:'运行中', paused:'已暂停', error:'错误', restoring:'恢复中' }[State.vmState] || State.vmState;
-  
-  bar.innerHTML = `
-    <span class="logo">🖥️ WebDev VM</span>
-    <span class="sep"></span>
-    <span style="font-size:12px">${proj?.name||'Unknown'}</span>
-    <span class="sep"></span>
-    <div class="vm-state"><span class="dot ${State.vmState}"></span> ${stateLabel}</div>
-    <span class="sep"></span>
-    <button onclick="switchPanel('editor')" class="${State.activePanel==='editor'?'active':''}">📝 编辑器</button>
-    <button onclick="switchPanel('browser')" class="${State.activePanel==='browser'?'active':''}" ${!State.browserVisible?'disabled':''}>🌐 浏览器</button>
-    <button onclick="switchPanel('snapshots')" class="${State.activePanel==='snapshots'?'active':''}">📸 快照</button>
-    <button onclick="switchPanel('network')" class="${State.activePanel==='network'?'active':''}">🔒 网络</button>
-    <button onclick="switchPanel('console')" class="${State.activePanel==='console'?'active':''}" ${!State.browserVisible?'disabled':''}>📋 控制台</button>
-    <button onclick="switchPanel('resource')" class="${State.activePanel==='resource'?'active':''}">📊 资源</button>
-    <span class="spacer"></span>
-    ${State.vmState==='running'?`<button onclick="VMManager.pause()">⏸ 暂停</button>`:''}
-    ${State.vmState==='paused'?`<button onclick="VMManager.resume()">▶ 恢复</button>`:''}
-    <button onclick="saveSnap()">📸 保存快照</button>
-    <button onclick="Exporter.exportProject()">📦 导出</button>
-    <button onclick="VMManager.destroy();render()">⏻ 关机</button>
-  `;
+  var bar = el('div', { className: 'topbar' });
+  bar.appendChild(el('div', { className: 'title' }, '🐧 ' + (State.activeProject ? State.activeProject.name : 'SamWebOS')));
+  var stateClass = State.vmState === 'running' ? 'vm-running' : State.vmState === 'paused' ? 'vm-paused' : 'vm-stopped';
+  bar.appendChild(el('div', { className: 'vm-state ' + stateClass }, State.vmState.toUpperCase()));
+  if (State.vmState === 'running') {
+    bar.appendChild(el('button', { onclick: function() { VMManager.pause(); } }, '⏸ Pause'));
+  } else if (State.vmState === 'paused') {
+    bar.appendChild(el('button', { onclick: function() { VMManager.resume(); } }, '▶ Resume'));
+  }
+  bar.appendChild(el('button', { onclick: function() { State.modal = 'snapshot'; scheduleRender(); } }, '📸 Snapshot'));
+  bar.appendChild(el('button', { onclick: function() { Exporter.exportProject(); } }, '📦 Export'));
+  bar.appendChild(el('button', { onclick: function() { VMManager.destroy(); } }, '⏻ Shutdown'));
+  if (State.modal === 'snapshot') {
+    var overlay = el('div', { className: 'modal-overlay', onclick: function(e) { if (e.target === overlay) { State.modal = null; scheduleRender(); } } });
+    var modal = el('div', { className: 'modal' });
+    modal.appendChild(el('h2', {}, 'Save Snapshot'));
+    var fld = el('div', { className: 'modal-field' });
+    fld.appendChild(el('label', {}, 'Label'));
+    var inp = el('input', { type: 'text', placeholder: 'My checkpoint', style: 'width:100%' });
+    fld.appendChild(inp);
+    modal.appendChild(fld);
+    var act = el('div', { className: 'modal-actions' });
+    act.appendChild(el('button', { onclick: function() { State.modal = null; scheduleRender(); } }, 'Cancel'));
+    act.appendChild(el('button', { className: 'active', onclick: function() { VMManager.saveSnapshot(inp.value || ''); State.modal = null; scheduleRender(); } }, 'Save'));
+    modal.appendChild(act);
+    overlay.appendChild(modal);
+    bar.appendChild(overlay);
+  }
   return bar;
 }
 
-// ── 侧栏文件树 ──
 function renderSidebar() {
-  const div = el('div', 'sidebar');
-  div.innerHTML = `
-    <div class="head">
-      <span>📁 文件 /workspace</span>
-      <button onclick="newFile()" style="padding:2px 6px;font-size:10px">+ 新建</button>
-    </div>
-    <div class="filetree" id="fileTree"></div>
-  `;
-  
-  setTimeout(() => {
-    const tree = $('#fileTree');
-    const entries = AlpineFS.list('/workspace');
-    tree.innerHTML = '';
-    
-    entries.forEach(e => {
-      const item = el('div', 'ft-item' + (State.activeTab === e.path ? ' active' : ''));
-      item.innerHTML = `<span class="icon">${e.isDir?'📁':'📄'}</span> <span class="${e.isDir?'ft-dir':'ft-file'}">${e.name}</span>`;
-      item.onclick = () => {
-        if (!e.isDir) {
-          if (!State.openTabs.includes(e.path)) State.openTabs.push(e.path);
-          State.activeTab = e.path;
-          render();
-        }
-      };
-      tree.appendChild(item);
+  var sb = el('div', { className: 'sidebar' });
+  var header = el('div', { className: 'sidebar-header' });
+  header.appendChild(el('span', {}, '📁 /workspace'));
+  var newFileBtn = el('button', { style: 'font-size:10px;padding:2px 6px', onclick: function() {
+    var name = prompt('File name:', 'newfile.txt');
+    if (name) { AlpineFS.write('/workspace/' + name, ''); scheduleRender(); }
+  } }, '＋');
+  header.appendChild(newFileBtn);
+  sb.appendChild(header);
+  var tree = el('div', { className: 'file-tree' });
+  var files = AlpineFS.list('/workspace');
+  files.forEach(function(path) {
+    var name = path.split('/').pop();
+    var isDir = AlpineFS.isDir(path);
+    var item = el('div', { className: 'file-item' + (State.activeFile === path ? ' active' : ''), onclick: function() { if (!isDir) { State.activeFile = path; if (State.openFiles.indexOf(path) === -1) State.openFiles.push(path); scheduleRender(); } } });
+    item.appendChild(el('span', { className: 'icon' }, isDir ? '📁' : '📄'));
+    item.appendChild(el('span', {}, name));
+    tree.appendChild(item);
+  });
+  sb.appendChild(tree);
+  return sb;
+}
+
+function renderEditor() {
+  var wrap = el('div', { className: 'editor-area' });
+  // Editor tabs
+  var tabsDiv = el('div', { className: 'editor-tabs' });
+  State.openFiles.forEach(function(path) {
+    var name = path.split('/').pop();
+    var tab = el('div', { className: 'editor-tab' + (State.activeFile === path ? ' active' : '') });
+    tab.appendChild(el('span', { onclick: function() { State.activeFile = path; scheduleRender(); } }, name));
+    tab.appendChild(el('span', { style: 'margin-left:6px;cursor:pointer;color:var(--text2)', onclick: function(e) { e.stopPropagation(); State.openFiles = State.openFiles.filter(function(f) { return f !== path; }); if (State.activeFile === path) State.activeFile = State.openFiles[0] || null; scheduleRender(); } }, '×'));
+    tabsDiv.appendChild(tab);
+  });
+  wrap.appendChild(tabsDiv);
+  // Editor content
+  if (State.activeFile) {
+    var file = AlpineFS.read(State.activeFile);
+    var content = file ? file.content : '';
+    var textarea = el('textarea', { className: 'editor-content', style: 'width:100%;height:100%;resize:none;border:none;background:var(--bg);color:var(--text);font-family:var(--mono);font-size:13px;line-height:1.6;padding:12px;white-space:pre;tab-size:2;outline:none' });
+    textarea.value = content;
+    var saveTimer = null;
+    textarea.addEventListener('input', function() {
+      AlpineFS.write(State.activeFile, textarea.value);
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(function() { State.terminalHistory.push('💾 Saved: ' + State.activeFile); scheduleRender(); }, 1000);
     });
-  }, 0);
-  
-  return div;
-}
-
-function newFile() {
-  const name = prompt('文件名 (e.g. app.js):');
-  if (!name) return;
-  const path = '/workspace/' + name;
-  AlpineFS.write(path, '');
-  if (!State.openTabs.includes(path)) State.openTabs.push(path);
-  State.activeTab = path;
-  render();
-}
-
-// ── 内容区 ──
-function renderContent() {
-  const div = el('div');
-  switch(State.activePanel) {
-    case 'browser': return renderBrowserPanel();
-    case 'snapshots': return renderSnapshotPanel();
-    case 'network': return renderNetworkPanel();
-    case 'console': return renderConsolePanel();
-    case 'resource': return renderResourcePanel();
-    default: return renderEditorPanel();
-  }
-}
-
-// ── 编辑器面板 ──
-function renderEditorPanel() {
-  const div = el('div', 'editor-body');
-  
-  // 标签栏
-  const tabs = el('div', 'editor-tabs');
-  State.openTabs.forEach(path => {
-    const tab = el('div', 'ed-tab' + (State.activeTab === path ? ' active' : ''));
-    const name = path.split('/').pop();
-    tab.innerHTML = `<span>📄 ${name}</span> <span class="close" onclick="event.stopPropagation();closeTab('${path}')">✕</span>`;
-    tab.onclick = () => { State.activeTab = path; render(); };
-    tabs.appendChild(tab);
-  });
-  
-  // 编辑区
-  const body = el('div', 'editor-body');
-  const ta = el('textarea');
-  ta.id = 'editorArea';
-  ta.spellcheck = false;
-  const content = AlpineFS.read(State.activeTab);
-  ta.value = (content && content !== '__DIR__') ? content : '';
-  ta.oninput = () => {
-    AlpineFS.write(State.activeTab, ta.value);
-  };
-  ta.onkeydown = (e) => {
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      const s = ta.selectionStart, end = ta.selectionEnd;
-      ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(end);
-      ta.selectionStart = ta.selectionEnd = s + 2;
-    }
-  };
-  body.appendChild(ta);
-  
-  div.appendChild(tabs);
-  div.appendChild(body);
-  return div;
-}
-
-function closeTab(path) {
-  State.openTabs = State.openTabs.filter(t => t !== path);
-  if (State.activeTab === path) State.activeTab = State.openTabs[0] || null;
-  render();
-}
-
-// ── 虚拟浏览器面板 ──
-function renderBrowserPanel() {
-  const div = el('div', 'browser-panel');
-  
-  // 标签页
-  const brTabs = el('div', 'browser-tabs');
-  State.browserTabs.forEach(t => {
-    const tab = el('div', 'br-tab' + (State.browserActiveTab === t.id ? ' active' : ''));
-    tab.innerHTML = `${t.loading?'⏳':'📄'} ${t.title} <span style="opacity:.5;cursor:pointer" onclick="event.stopPropagation();VirtualBrowser.closeTab('${t.id}');render()">✕</span>`;
-    tab.onclick = () => { VirtualBrowser.activeTab = t.id; State.browserActiveTab = t.id; render(); };
-    brTabs.appendChild(tab);
-  });
-  
-  // 地址栏
-  const activeTab = State.browserTabs.find(t => t.id === State.browserActiveTab);
-  const bar = el('div', 'browser-bar');
-  bar.innerHTML = `
-    <button onclick="VirtualBrowser.navigate($('#brUrl').value);render()">←</button>
-    <button onclick="VirtualBrowser.navigate($('#brUrl').value);render()">→</button>
-    <button onclick="VirtualBrowser.navigate(activeTab?activeTab.url:'');render()">🔄</button>
-    <input id="brUrl" value="${activeTab?.url||''}" placeholder="输入 URL 或 file:///workspace/index.html" onkeydown="if(event.key==='Enter'){VirtualBrowser.navigate(this.value);render()}">
-    <button onclick="VirtualBrowser.launch('about:blank');render()">+ 标签</button>
-    <button onclick="VirtualBrowser.devToolsOpen=!VirtualBrowser.devToolsOpen;render()">🔧 DevTools</button>
-  `;
-  
-  // Canvas 渲染区
-  const canvasWrap = el('div', 'browser-canvas-wrap');
-  const canvas = el('canvas');
-  canvas.id = 'browserCanvas';
-  canvas.width = State.config.viewportWidth;
-  canvas.height = State.config.viewportHeight;
-  canvas.style.width = '100%';
-  canvas.style.height = 'auto';
-  canvas.style.border = '1px solid #ccc';
-  canvasWrap.appendChild(canvas);
-  
-  // 鼠标/键盘事件
-  canvas.onmousedown = (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const x = Math.round((e.clientX - rect.left) / rect.width * canvas.width);
-    const y = Math.round((e.clientY - rect.top) / rect.height * canvas.height);
-    VirtualBrowser.sendInput({ type:'mouse', x, y, button:'left', clickCount:1 });
-  };
-  canvas.onkeydown = (e) => {
-    VirtualBrowser.sendInput({ type:'keyboard', key:e.key, code:e.code, modifiers:{ ctrl:e.ctrlKey, shift:e.shiftKey, alt:e.altKey, meta:e.metaKey } });
-  };
-  canvas.tabIndex = 0;
-  
-  div.appendChild(brTabs);
-  div.appendChild(bar);
-  div.appendChild(canvasWrap);
-  
-  // DevTools
-  if (VirtualBrowser.devToolsOpen) {
-    div.appendChild(renderDevTools());
-  }
-  
-  // 初始化 Canvas
-  setTimeout(() => {
-    VirtualBrowser.canvas = $('#browserCanvas');
-    if (VirtualBrowser.canvas) {
-      VirtualBrowser.ctx = VirtualBrowser.canvas.getContext('2d');
-      if (activeTab) VirtualBrowser.renderPage(activeTab.url);
-    }
-  }, 0);
-  
-  return div;
-}
-
-function renderDevTools() {
-  const dt = el('div', 'browser-devtools');
-  const tabs = el('div', 'devtools-tabs');
-  ['console','network'].forEach(t => {
-    const tab = el('div', 'devtools-tab' + (VirtualBrowser.devToolsTab === t ? ' active' : ''));
-    tab.textContent = t;
-    tab.onclick = () => { VirtualBrowser.devToolsTab = t; render(); };
-    tabs.appendChild(tab);
-  });
-  
-  const body = el('div', 'devtools-body');
-  if (VirtualBrowser.devToolsTab === 'console') {
-    if (State.browserConsole.length === 0) {
-      body.innerHTML = '<div style="color:var(--text2)">No console messages</div>';
-    } else {
-      State.browserConsole.forEach(entry => {
-        const line = el('div', 'console-line ' + entry.level);
-        line.textContent = `[${entry.level}] ${entry.message}`;
-        body.appendChild(line);
-      });
-    }
-  } else {
-    if (State.browserNetwork.length === 0) {
-      body.innerHTML = '<div style="color:var(--text2)">No network requests</div>';
-    } else {
-      State.browserNetwork.forEach(entry => {
-        const line = el('div', '', `${entry.method} ${entry.url} → ${entry.status} ${entry.statusText} (${entry.mimeType})`);
-        line.style.color = entry.status >= 400 ? 'var(--red)' : 'var(--text)';
-        body.appendChild(line);
-      });
-    }
-  }
-  
-  dt.appendChild(tabs);
-  dt.appendChild(body);
-  return dt;
-}
-
-// ── 快照面板 ──
-function renderSnapshotPanel() {
-  const div = el('div', 'snapshot-list');
-  div.innerHTML = '<div style="padding:8px;color:var(--text2);font-size:11px;text-transform:uppercase">📸 快照列表</div>';
-  if (State.snapshots.length === 0) {
-    div.innerHTML += '<div style="padding:16px;color:var(--text2)">还没有快照。点击顶栏 "保存快照" 创建。</div>';
-  } else {
-    State.snapshots.forEach(s => {
-      const item = el('div', 'snap-item');
-      item.innerHTML = `
-        <div class="info">
-          <span class="label">${s.label}</span>
-          <span class="time">${fmtTime(s.createdAt)} · ${s.vmState}</span>
-          <span class="size">${fmtSize(s.sizeBytes)} · ${s.metadata.openTabs?.length||0} tabs</span>
-        </div>
-        <div style="display:flex;gap:4px">
-          <button onclick="VMManager.restoreSnapshot('${s.id}');render()">恢复</button>
-          <button onclick="State.snapshots=State.snapshots.filter(x=>x.id!=='${s.id}');render()">删除</button>
-        </div>
-      `;
-      div.appendChild(item);
+    textarea.addEventListener('keydown', function(e) {
+      if (e.key === 'Tab') { e.preventDefault(); var s = textarea.selectionStart; textarea.value = textarea.value.substring(0, s) + '  ' + textarea.value.substring(textarea.selectionEnd); textarea.selectionStart = textarea.selectionEnd = s + 2; }
     });
+    wrap.appendChild(textarea);
+  } else {
+    wrap.appendChild(el('div', { className: 'browser-empty' }, 'No file open. Click a file in the sidebar.'));
   }
-  return div;
+  return wrap;
 }
 
-// ── 网络面板 ──
-function renderNetworkPanel() {
-  const div = el('div', 'net-panel');
-  const p = State.networkPolicy;
-  div.innerHTML = `
-    <div class="net-policy">
-      <div style="font-size:11px;color:var(--text2);text-transform:uppercase;margin-bottom:6px">🔒 网络策略</div>
-      <label><input type="checkbox" ${p.allowOutbound?'checked':''} onchange="State.networkPolicy.allowOutbound=this.checked;EventBus.emit({type:'net:policy-change',policy:State.networkPolicy})"> 允许出站</label>
-      <label><input type="checkbox" ${p.auditLog?'checked':''} onchange="State.networkPolicy.auditLog=this.checked"> 审计日志</label>
-      <label>允许列表 (逗号分隔): <input style="width:200px" value="${p.allowList.join(',')}" onchange="State.networkPolicy.allowList=this.value.split(',').filter(Boolean)"></label>
-      <label>拒绝列表 (逗号分隔): <input style="width:200px" value="${p.denyList.join(',')}" onchange="State.networkPolicy.denyList=this.value.split(',').filter(Boolean)"></label>
-    </div>
-    <div class="net-policy">
-      <div style="font-size:11px;color:var(--text2);text-transform:uppercase;margin-bottom:6px">🔌 端口转发</div>
-      ${NetworkBridge.forwards.length===0?'<div style="color:var(--text2)">无转发</div>':NetworkBridge.forwards.map(f=>`<div>:${f.guestPort} → ${f.localUrl} <button onclick="NetworkBridge.unforwardPort(${f.guestPort});render()">移除</button></div>`).join('')}
-      <div style="margin-top:4px"><input id="fwdPort" placeholder="端口号" style="width:80px"><button onclick="NetworkBridge.forwardPort(parseInt(\$('#fwdPort').value));render()">添加转发</button></div>
-    </div>
-    <div class="net-policy">
-      <div style="font-size:11px;color:var(--text2);text-transform:uppercase;margin-bottom:6px">📋 审计日志 (${State.networkLogs.length})</div>
-      <div class="net-log">
-        ${State.networkLogs.length===0?'<div style="color:var(--text2)">无日志</div>':State.networkLogs.slice(0,50).map(l=>`<div class="net-log-row ${l.action}">${fmtTime(l.timestamp).slice(5)} ${l.direction} ${l.destination} ${l.port} ${l.action.toUpperCase()}</div>`).join('')}
-      </div>
-    </div>
-  `;
-  return div;
-}
-
-// ── 控制台面板 ──
-function renderConsolePanel() {
-  const div = el('div', 'browser-devtools');
-  div.style.height = '100%';
-  div.innerHTML = `
-    <div class="devtools-tabs">
-      <div class="devtools-tab active">Console</div>
-    </div>
-    <div class="console-body" id="consoleBody"></div>
-    <div style="display:flex;gap:4px;padding:4px;border-top:1px solid var(--border)">
-      <input id="evalInput" placeholder="eval JS..." style="flex:1" onkeydown="if(event.key==='Enter'){VirtualBrowser.evaluateJS(this.value);this.value='';render()}">
-      <button onclick="State.browserConsole=[];render()">清空</button>
-    </div>
-  `;
-  setTimeout(() => {
-    const body = $('#consoleBody');
-    if (body) {
-      if (State.browserConsole.length === 0) {
-        body.innerHTML = '<div style="color:var(--text2)">No console messages</div>';
-      } else {
-        State.browserConsole.forEach(entry => {
-          const line = el('div', 'console-line ' + entry.level);
-          line.textContent = `[${entry.level.toUpperCase()}] ${entry.message} (${entry.source})`;
-          body.appendChild(line);
-        });
-        body.scrollTop = body.scrollHeight;
-      }
-    }
-  }, 0);
-  return div;
-}
-
-// ── 资源面板 ──
-function renderResourcePanel() {
-  const div = el('div', 'resource-panel');
-  const r = State.vmResource;
-  const cpuPct = Math.round(r.cpu * 100);
-  const memPct = Math.round(r.mem / 512 * 100);
-  const uptime = Math.floor(r.uptime);
-  const h = Math.floor(uptime/3600), m = Math.floor((uptime%3600)/60), s = uptime%60;
-  
-  div.innerHTML = `
-    <div class="res-card">
-      <h4>CPU 使用率</h4>
-      <div class="res-bar"><div style="width:${cpuPct}%;background:${cpuPct>80?'var(--red)':cpuPct>50?'var(--yellow)':'var(--green)'}"></div></div>
-      <div class="res-val">${cpuPct}%</div>
-    </div>
-    <div class="res-card">
-      <h4>内存</h4>
-      <div class="res-bar"><div style="width:${memPct}%;background:${memPct>80?'var(--red)':'var(--blue)'}"></div></div>
-      <div class="res-val">${r.mem} MB <span style="font-size:12px;color:var(--text2)">/ 512 MB</span></div>
-    </div>
-    <div class="res-card">
-      <h4>运行时间</h4>
-      <div class="res-val">${h}h ${m}m ${s}s</div>
-    </div>
-    <div class="res-card">
-      <h4>系统信息</h4>
-      <div style="font-size:12px;color:var(--text2);line-height:1.8">
-        OS: Alpine Linux 3.20<br>
-        Arch: x86_64 (musl)<br>
-        CPU: qemu64 (1 core)<br>
-        Disk: ${r.disk} MB / 2048 MB<br>
-        Browser: ${State.config.fullOsBrowser?'WPE-WebKit (native)':'Bridge mode'}<br>
-        Network: slirp (outbound: ${State.networkPolicy.allowOutbound?'on':'off'})
-      </div>
-    </div>
-  `;
-  return div;
-}
-
-// ── 终端 ──
 function renderTerminal() {
-  const div = el('div', 'term-head');
-  div.innerHTML = `<span>⚡ Terminal — ${Shell.cwd}</span><span style="flex:1"></span><button onclick="clearTerm()" style="padding:2px 6px;font-size:10px">清空</button>`;
-  
-  const body = el('div', 'term-body');
-  const output = el('div');
-  output.id = 'terminalOutput';
-  output.textContent = `Alpine Linux v3.20 (WebDev VM)\nKernel 5.15.0-alpine on x86_64 (QEMU)\n\nWelcome! Type 'ls' to see files, 'vbrowser /workspace/index.html' to open browser.\n\n${Shell.cwd} # `;
-  
-  const input = el('input');
-  input.id = 'terminalInput';
-  input.placeholder = '输入命令...';
-  input.autocomplete = 'off';
-  input.spellcheck = false;
-  
-  input.onkeydown = (e) => {
+  var wrap = el('div', { className: 'terminal' });
+  var header = el('div', { className: 'terminal-header' });
+  header.appendChild(el('span', {}, '🖥 Terminal'));
+  header.appendChild(el('button', { style: 'font-size:10px', onclick: function() { State.terminalHistory = []; scheduleRender(); } }, 'Clear'));
+  wrap.appendChild(header);
+  var body = el('div', { className: 'terminal-body' });
+  State.terminalHistory.forEach(function(line) {
+    body.appendChild(el('div', {}, line));
+  });
+  body.scrollTop = body.scrollHeight;
+  wrap.appendChild(body);
+  var inputLine = el('div', { className: 'terminal-input-line' });
+  inputLine.appendChild(el('span', { style: 'color:var(--green)' }, 'dev@samwebos:' + AlpineFS.cwd + '$'));
+  var input = el('input', { className: 'terminal-input', placeholder: 'type a command (try: help, ls, vbrowser /workspace/index.html)' });
+  input.addEventListener('keydown', function(e) {
     if (e.key === 'Enter') {
-      const cmd = input.value;
-      if (cmd.trim()) State.terminalHistory.push(cmd);
-      
-      // 追加命令到输出
-      output.textContent += cmd + '\n';
-      
-      // 执行
-      const result = Shell.exec(cmd);
-      if (result.stdout === '\x1b[2J\x1b[H') {
-        output.textContent = `${Shell.cwd} # `;
-      } else {
-        output.textContent += result.stdout + result.stderr;
-        if (result.exitCode !== 0 && !result.stderr) {
-          output.textContent += `exit code: ${result.exitCode}\n`;
-        }
-        output.textContent += `\n${Shell.cwd} # `;
-      }
-      
+      var cmd = input.value.trim();
+      if (!cmd) return;
+      State.cmdHistory.push(cmd);
+      State.cmdHistoryIdx = State.cmdHistory.length;
+      State.terminalHistory.push('dev@samwebos:' + AlpineFS.cwd + '$ ' + cmd);
+      var output = Shell.exec(cmd);
+      if (output === null) { State.terminalHistory = []; }
+      else if (output) { State.terminalHistory.push(output); }
       input.value = '';
-      output.scrollTop = output.scrollHeight;
-      
-      // 触发浏览器面板刷新
-      if (cmd.startsWith('vbrowser')) render();
+      scheduleRender();
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (State.terminalHistory.length > 0) {
-        const idx = State.terminalHistory.length - 1;
-        input.value = State.terminalHistory[idx] || '';
+      if (State.cmdHistoryIdx > 0) { State.cmdHistoryIdx--; input.value = State.cmdHistory[State.cmdHistoryIdx] || ''; }
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (State.cmdHistoryIdx < State.cmdHistory.length - 1) { State.cmdHistoryIdx++; input.value = State.cmdHistory[State.cmdHistoryIdx] || ''; }
+      else { State.cmdHistoryIdx = State.cmdHistory.length; input.value = ''; }
+    }
+  });
+  inputLine.appendChild(input);
+  wrap.appendChild(inputLine);
+  return wrap;
+}
+
+function renderBrowserPanel() {
+  var wrap = el('div', { className: 'browser-panel' });
+  // Toolbar
+  var toolbar = el('div', { className: 'browser-toolbar' });
+  toolbar.appendChild(el('button', { onclick: function() { VirtualBrowser.goBack(); } }, '←'));
+  toolbar.appendChild(el('button', { onclick: function() { VirtualBrowser.goForward(); } }, '→'));
+  toolbar.appendChild(el('button', { onclick: function() { VirtualBrowser.reload(); } }, '⟳'));
+  var activeTab = State.browserTabs.find(function(t) { return t.id === State.activeBrowserTab; });
+  var urlInput = el('input', { type: 'text', value: activeTab ? activeTab.url : '', placeholder: 'Enter URL or file path...' });
+  urlInput.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter' && urlInput.value.trim()) { VirtualBrowser.openUrl(urlInput.value.trim()); }
+  });
+  toolbar.appendChild(urlInput);
+  toolbar.appendChild(el('button', { onclick: function() { if (activeTab) VirtualBrowser.openUrl(activeTab.url); } }, 'Go'));
+  toolbar.appendChild(el('button', { onclick: function() { State.browserDevToolsOpen = !State.browserDevToolsOpen; scheduleRender(); } }, State.browserDevToolsOpen ? 'Hide DevTools' : '🔧 DevTools'));
+  wrap.appendChild(toolbar);
+  // Browser tabs
+  if (State.browserTabs.length > 0) {
+    var tabsDiv = el('div', { className: 'browser-tabs' });
+    State.browserTabs.forEach(function(t) {
+      var tab = el('div', { className: 'browser-tab' + (State.activeBrowserTab === t.id ? ' active' : ''), onclick: function() { State.activeBrowserTab = t.id; scheduleRender(); } });
+      tab.appendChild(el('span', {}, (t.isLoading ? '⏳ ' : '') + t.title));
+      tab.appendChild(el('span', { style: 'margin-left:6px;cursor:pointer', onclick: function(e) { e.stopPropagation(); VirtualBrowser.closeTab(t.id); } }, '×'));
+      tabsDiv.appendChild(tab);
+    });
+    wrap.appendChild(tabsDiv);
+  }
+  // Canvas
+  var canvasWrap = el('div', { className: 'browser-canvas-wrap' });
+  if (State.browserTabs.length === 0) {
+    canvasWrap.appendChild(el('div', { className: 'browser-empty' }, 'No tabs open. Run "vbrowser /workspace/index.html" in terminal.'));
+  } else {
+    var canvas = el('canvas', { id: 'browserCanvas', className: 'browser-canvas', width: '1280', height: '720' });
+    canvas.addEventListener('click', function(e) {
+      var rect = canvas.getBoundingClientRect();
+      var x = Math.round((e.clientX - rect.left) * (1280 / rect.width));
+      var y = Math.round((e.clientY - rect.top) * (720 / rect.height));
+      State.browserConsole.push({ level: 'log', message: 'click at (' + x + ', ' + y + ')', source: 'input', line: 0, timestamp: Date.now() });
+      scheduleRender();
+    });
+    canvasWrap.appendChild(canvas);
+  }
+  wrap.appendChild(canvasWrap);
+  // DevTools
+  if (State.browserDevToolsOpen) {
+    var dt = el('div', { className: 'devtools' });
+    var dtTabs = el('div', { className: 'devtools-tabs' });
+    ['Console', 'Network'].forEach(function(name) {
+      var id = name.toLowerCase();
+      dtTabs.appendChild(el('div', { className: 'devtools-tab' + (State.browserDevToolsTab === id ? ' active' : ''), onclick: function() { State.browserDevToolsTab = id; scheduleRender(); } }, name));
+    });
+    dt.appendChild(dtTabs);
+    var dtContent = el('div', { className: 'devtools-content' });
+    if (State.browserDevToolsTab === 'console') {
+      if (State.browserConsole.length === 0) {
+        dtContent.appendChild(el('div', { className: 'muted' }, 'No console messages.'));
+      } else {
+        State.browserConsole.forEach(function(entry) {
+          dtContent.appendChild(el('div', { className: 'console-entry console-' + entry.level }, entry.message));
+        });
+      }
+      // Eval input
+      var evalDiv = el('div', { style: 'display:flex;gap:4px;padding:4px 0' });
+      var evalInput = el('input', { type: 'text', placeholder: 'Evaluate JS...', style: 'flex:1;font-family:var(--mono);font-size:11px' });
+      evalInput.addEventListener('keydown', function(e) { if (e.key === 'Enter' && evalInput.value.trim()) { VirtualBrowser.evalJS(evalInput.value.trim()); evalInput.value = ''; } });
+      evalDiv.appendChild(evalInput);
+      dtContent.appendChild(evalDiv);
+    } else if (State.browserDevToolsTab === 'network') {
+      if (State.browserNetwork.length === 0) {
+        dtContent.appendChild(el('div', { className: 'muted' }, 'No network requests.'));
+      } else {
+        State.browserNetwork.forEach(function(entry) {
+          var row = el('div', { className: 'net-log-entry' });
+          row.appendChild(el('span', { className: entry.status < 400 ? 'net-allowed' : 'net-denied' }, entry.status + ' ' + entry.method + ' ' + entry.url));
+          dtContent.appendChild(row);
+        });
       }
     }
-  };
-  
-  body.appendChild(output);
-  body.appendChild(input);
-  
-  setTimeout(() => input.focus(), 0);
-  const frag = document.createDocumentFragment(); frag.appendChild(div); frag.appendChild(body); return frag;
+    dt.appendChild(dtContent);
+    wrap.appendChild(dt);
+  }
+  return wrap;
 }
 
-function clearTerm() {
-  const out = $('#terminalOutput');
-  if (out) out.textContent = `${Shell.cwd} # `;
+function renderSnapshotPanel() {
+  var wrap = el('div', { className: 'editor-area' });
+  wrap.appendChild(el('div', { className: 'p8', style: 'display:flex;justify-content:space-between;align-items:center' }, 'Snapshots'));
+  var list = el('div', { className: 'scroll-y', style: 'flex:1' });
+  if (State.snapshots.length === 0) {
+    list.appendChild(el('div', { className: 'browser-empty' }, 'No snapshots yet. Click 📸 Snapshot in the top bar.'));
+  } else {
+    State.snapshots.forEach(function(s) {
+      var item = el('div', { className: 'snapshot-item' });
+      var info = el('div', {});
+      info.appendChild(el('div', {}, s.label));
+      info.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, new Date(s.createdAt).toLocaleString() + (s.tabs && s.tabs.length ? ' · ' + s.tabs.length + ' tabs' : '')));
+      item.appendChild(info);
+      item.appendChild(el('button', { onclick: function() { VMManager.restoreSnapshot(s.id); } }, 'Restore'));
+      list.appendChild(item);
+    });
+  }
+  wrap.appendChild(list);
+  return wrap;
 }
 
-// ── 状态栏 ──
+function renderNetworkPanel() {
+  var wrap = el('div', { className: 'editor-area' });
+  var header = el('div', { className: 'p8' });
+  header.appendChild(el('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
+    el('div', {}, 'Network Policy')));
+  var toggle = el('button', { className: State.networkPolicy.allowOutbound ? 'active' : '', onclick: function() { State.networkPolicy.allowOutbound = !State.networkPolicy.allowOutbound; scheduleRender(); } },
+    State.networkPolicy.allowOutbound ? 'Outbound: ON' : 'Outbound: OFF');
+  header.appendChild(toggle);
+  // Port forwards
+  header.appendChild(el('div', { className: 'mt4', style: 'font-size:11px' }, 'Port Forwards:'));
+  if (NetworkBridge.forwards.length === 0) {
+    header.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, '  None'));
+  } else {
+    NetworkBridge.forwards.forEach(function(f) {
+      header.appendChild(el('div', { className: 'mono', style: 'font-size:11px' }, '  :' + f.guestPort + ' → ' + f.localUrl));
+    });
+  }
+  wrap.appendChild(header);
+  // Logs
+  var logsDiv = el('div', { className: 'scroll-y', style: 'flex:1;padding:8px' });
+  logsDiv.appendChild(el('div', { className: 'mb8', style: 'font-size:11px' }, 'Audit Log:'));
+  if (State.networkLogs.length === 0) {
+    logsDiv.appendChild(el('div', { className: 'muted' }, 'No network activity.'));
+  } else {
+    State.networkLogs.forEach(function(log) {
+      var row = el('div', { className: 'net-log-entry' });
+      row.appendChild(el('span', { className: log.action === 'allowed' ? 'net-allowed' : 'net-denied' },
+        '[' + log.action.toUpperCase() + '] ' + log.direction + ' → ' + log.destination + (log.reason ? ' (' + log.reason + ')' : '')));
+      logsDiv.appendChild(row);
+    });
+  }
+  wrap.appendChild(logsDiv);
+  return wrap;
+}
+
+function renderConsolePanel() {
+  var wrap = el('div', { className: 'editor-area' });
+  var header = el('div', { className: 'p8', style: 'display:flex;justify-content:space-between;align-items:center' });
+  header.appendChild(el('div', {}, 'Browser Console'));
+  header.appendChild(el('button', { onclick: function() { State.browserConsole = []; scheduleRender(); } }, 'Clear'));
+  wrap.appendChild(header);
+  var body = el('div', { className: 'scroll-y', style: 'flex:1;padding:8px' });
+  if (State.browserConsole.length === 0) {
+    body.appendChild(el('div', { className: 'muted' }, 'No console output. Open a page in the browser to see messages.'));
+  } else {
+    State.browserConsole.forEach(function(entry) {
+      body.appendChild(el('div', { className: 'console-entry console-' + entry.level }, entry.message));
+    });
+  }
+  return wrap;
+}
+
+function renderResourcePanel() {
+  var wrap = el('div', { className: 'editor-area' });
+  var body = el('div', { className: 'p8 scroll-y', style: 'flex:1' });
+  body.appendChild(el('h3', { className: 'mb8' }, 'System Resources'));
+  // CPU
+  body.appendChild(el('div', { className: 'mb8' }, 'CPU Usage'));
+  var cpuBar = el('div', { className: 'resource-bar' });
+  cpuBar.appendChild(el('div', { className: 'resource-fill', style: 'width:' + (State.resource.cpu * 100) + '%;background:var(--green)' }));
+  body.appendChild(cpuBar);
+  body.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, Math.round(State.resource.cpu * 100) + '%'));
+  // Memory
+  body.appendChild(el('div', { className: 'mb8 mt4' }, 'Memory'));
+  var memBar = el('div', { className: 'resource-bar' });
+  var memPct = State.resource.mem / 512 * 100;
+  memBar.appendChild(el('div', { className: 'resource-fill', style: 'width:' + memPct + '%;background:var(--blue)' }));
+  body.appendChild(memBar);
+  body.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, State.resource.mem + ' MB / 512 MB'));
+  // Disk
+  body.appendChild(el('div', { className: 'mb8 mt4' }, 'Disk'));
+  var diskBar = el('div', { className: 'resource-bar' });
+  var diskPct = State.resource.disk / 2048 * 100;
+  diskBar.appendChild(el('div', { className: 'resource-fill', style: 'width:' + diskPct + '%;background:var(--yellow)' }));
+  body.appendChild(diskBar);
+  body.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, State.resource.disk + ' MB / 2048 MB'));
+  // Uptime
+  body.appendChild(el('div', { className: 'mt4' }, 'Uptime: ' + Math.floor(State.resource.uptime / 60) + 'm ' + (State.resource.uptime % 60) + 's'));
+  // System info
+  body.appendChild(el('h3', { className: 'mb8 mt4' }, 'System Info'));
+  var info = [
+    'OS: Alpine Linux 3.20',
+    'Arch: x86_64',
+    'Kernel: 6.6.0',
+    'libc: musl',
+    'Go: 1.22.0',
+    'Python: 3.12.1',
+    'GCC: 13.2.0',
+    'Browser Engine: WPE-WebKit (native)',
+    'VM: JSQEMU (WASM)'
+  ];
+  info.forEach(function(line) { body.appendChild(el('div', { className: 'mono', style: 'font-size:11px' }, line)); });
+  wrap.appendChild(body);
+  return wrap;
+}
+
 function renderStatusBar() {
-  const bar = el('div', 'statusbar');
-  const r = State.vmResource;
-  bar.innerHTML = `
-    <div class="item">🖥️ Alpine 3.20 x86_64</div>
-    <div class="item">CPU: ${Math.round(r.cpu*100)}%</div>
-    <div class="item">MEM: ${r.mem}MB/512MB</div>
-    <div class="item">⏱ ${Math.floor(r.uptime)}s</div>
-    <div class="item">🌐 ${State.networkPolicy.allowOutbound?'出站:开':'出站:关'}</div>
-    <div class="item">🔌 ${NetworkBridge.forwards.length} 端口转发</div>
-    <div class="item">🌐 ${State.browserTabs.length} 标签</div>
-    <div class="spacer"></div>
-    <div class="item">${State.config.fullOsBrowser?'🔧 vbrowser: native (WPE-WebKit)':'🔧 vbrowser: bridge'}</div>
-    <div class="item">📸 ${State.snapshots.length} 快照</div>
-  `;
+  var bar = el('div', { className: 'statusbar' });
+  bar.appendChild(el('div', { className: 'item' }, 'CPU: ' + Math.round(State.resource.cpu * 100) + '%'));
+  bar.appendChild(el('div', { className: 'item' }, 'MEM: ' + State.resource.mem + 'MB'));
+  bar.appendChild(el('div', { className: 'item' }, 'UP: ' + Math.floor(State.resource.uptime / 60) + 'm'));
+  bar.appendChild(el('div', { className: 'item' }, 'NET: ' + (State.networkPolicy.allowOutbound ? 'ON' : 'OFF')));
+  bar.appendChild(el('div', { className: 'item' }, 'PORTS: ' + NetworkBridge.forwards.length));
+  bar.appendChild(el('div', { className: 'item' }, 'TABS: ' + State.browserTabs.length));
+  bar.appendChild(el('div', { className: 'item' }, 'SNAPS: ' + State.snapshots.length));
+  bar.appendChild(el('div', { className: 'item', style: 'margin-left:auto' }, State.config.fullOsBrowser ? '🌐 Native Browser' : '🔗 Bridge Mode'));
   return bar;
 }
 
-// ── 全局动作 ──
-function switchPanel(panel) {
-  State.activePanel = panel;
-  render();
-}
-
-function saveSnap() {
-  const label = prompt('快照名称:', 'Snapshot ' + (State.snapshots.length + 1));
-  if (label === null) return;
-  VMManager.saveSnapshot(label).then(() => render());
-}
-
-// ── 事件监听 → 触发重渲染 ──
-let renderTimer = null;
-function scheduleRender() {
-  if (renderTimer) return;
-  renderTimer = setTimeout(() => { renderTimer = null; if (State.activeProject && State.vmState !== 'stopped') render(); }, 200);
-}
-
-['vm:state-change','vm:resource','browser:tab-opened','browser:tab-closed','browser:tab-updated','browser:console','browser:network','snapshot:saved','snapshot:restored','net:log','net:policy-change'].forEach(t => {
+// ── Event subscriptions ──
+['vm:state-change', 'vm:resource', 'browser:tab-opened', 'browser:tab-closed', 'browser:tab-updated', 'browser:console', 'browser:network', 'snapshot:saved', 'snapshot:restored', 'net:log', 'net:policy-change', 'fs:file-changed'].forEach(function(t) {
   EventBus.on(t, scheduleRender);
 });
 
-// ── 启动 ──
+// ── Start ──
 render();
 </script>
 </body>

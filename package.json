@@ -1,0 +1,45 @@
+{
+  "name": "web-dev-vm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser-based Alpine Linux dev sandbox with built-in virtual browser engine",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "lint": "eslint src --ext .ts,.tsx",
+    "typecheck": "tsc --noEmit",
+    "image:base": "cd images/alpine-base && ./build.sh",
+    "image:browser": "cd images/alpine-browser && ./build.sh"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zustand": "^4.5.5",
+    "@xterm/xterm": "^5.5.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-web-links": "^0.11.0",
+    "monaco-editor": "^0.52.0",
+    "@monaco-editor/react": "^4.6.0",
+    "comlink": "^4.4.1",
+    "idb-keyval": "^6.2.1",
+    "nanoid": "^5.0.7",
+    "mime-types": "^2.1.35"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/mime-types": "^2.1.4",
+    "@vitejs/plugin-react": "^4.3.3",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.6",
+    "eslint": "^9.15.0",
+    "@typescript-eslint/eslint-plugin": "^8.15.0",
+    "@typescript-eslint/parser": "^8.15.0",
+    "eslint-plugin-react-hooks": "^5.0.0"
+  }
+}

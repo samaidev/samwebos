@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "WebWorker"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noFallthroughCasesInSwitch": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "baseUrl": ".",
+    "paths": {
+      "@core/*": ["src/core/*"],
+      "@vm/*": ["src/vm/*"],
+      "@browser/*": ["src/browser/*"],
+      "@net/*": ["src/net/*"],
+      "@fs/*": ["src/fs/*"],
+      "@store/*": ["src/store/*"],
+      "@worker/*": ["src/worker/*"],
+      "@ui/*": ["src/ui/*"]
+    }
+  },
+  "include": ["src"],
+  "exclude": ["node_modules", "dist", "images"]
+}

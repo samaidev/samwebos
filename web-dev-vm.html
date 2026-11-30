@@ -2,97 +2,184 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#D97757">
 <title>SamWebOS — Alpine Linux Dev Sandbox</title>
 <style>
-*{margin:0;padding:0;box-sizing:border-box}
-:root{--bg:#1a1a2e;--bg2:#16213e;--bg3:#0f3460;--accent:#e94560;--text:#eee;--text2:#aaa;--green:#4ecca3;--yellow:#f0a500;--red:#e94560;--blue:#4a9eff;--border:#233;--mono:'Cascadia Code',Consolas,monospace}
-body{background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;font-size:13px;overflow:hidden;height:100vh}
-::-webkit-scrollbar{width:6px;height:6px}
-::-webkit-scrollbar-track{background:var(--bg)}
-::-webkit-scrollbar-track-thumb{background:#334;border-radius:3px}
-button{background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:4px 10px;border-radius:4px;cursor:pointer;font-size:12px;white-space:nowrap}
-button:hover{background:#1a4a7a}
-button.active{background:var(--accent);border-color:var(--accent)}
-input,select{background:var(--bg2);color:var(--text);border:1px solid var(--border);padding:4px 8px;border-radius:4px;font-size:12px;outline:none}
-input:focus{border-color:var(--blue)}
-#app{display:flex;flex-direction:column;height:100vh}
-.boot{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;gap:20px}
-.boot-logo{font-size:48px;font-weight:bold;color:var(--accent);text-shadow:0 0 30px rgba(233,69,96,.3)}
-.boot-sub{color:var(--text2);font-size:14px}
-.boot-progress{width:320px;height:4px;background:var(--bg2);border-radius:2px;overflow:hidden}
-.boot-bar{height:100%;background:var(--accent);transition:width .3s;width:0}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+:root{
+  --bg:#FAF9F6;--bg2:#F5F0E8;--bg3:#EBE4D9;--bg4:#E0D8CC;
+  --accent:#D97757;--accent2:#C5634A;--accent-light:#F2D5C5;
+  --text:#2D2A26;--text2:#7A736A;--text3:#A89F94;
+  --green:#5B8C5A;--yellow:#C99A2E;--red:#C45A4A;--blue:#4A7CB8;
+  --border:#DDD5C8;--border2:#C9BFB0;
+  --mono:'SF Mono','Cascadia Code',Consolas,'Liberation Mono',monospace;
+  --shadow:0 2px 8px rgba(180,160,130,.15);
+  --shadow-lg:0 4px 24px rgba(180,160,130,.25);
+  --radius:8px;
+  --topbar-h:44px;
+  --statusbar-h:28px;
+  --terminal-h:220px;
+  --sidebar-w:240px;
+}
+@media(max-width:768px){
+  :root{--topbar-h:48px;--terminal-h:180px;--sidebar-w:280px}
+}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;font-size:14px;overflow:hidden;height:100vh;height:100dvh}
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border2);border-radius:3px}
+::-webkit-scrollbar-thumb:hover{background:var(--text3)}
+button{background:var(--bg3);color:var(--text);border:1px solid var(--border);padding:5px 12px;border-radius:6px;cursor:pointer;font-size:13px;white-space:nowrap;transition:all .15s}
+button:hover{background:var(--accent-light);border-color:var(--accent)}
+button:active{transform:scale(.96)}
+button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+button.icon-btn{padding:5px 8px;font-size:15px}
+input,select,textarea{background:var(--bg);color:var(--text);border:1px solid var(--border);padding:5px 10px;border-radius:6px;font-size:13px;outline:none;transition:border-color .15s}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(217,119,87,.12)}
+#app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+
+/* Boot */
+.boot{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;height:100dvh;gap:20px;padding:20px}
+.boot-logo{font-size:42px;font-weight:700;color:var(--accent);letter-spacing:-1px}
+.boot-sub{color:var(--text2);font-size:15px}
+.boot-progress{width:90%;max-width:320px;height:5px;background:var(--bg3);border-radius:3px;overflow:hidden}
+.boot-bar{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:3px;transition:width .4s;width:0}
 .boot-step{color:var(--text2);font-size:12px;font-family:var(--mono)}
-.topbar{display:flex;align-items:center;gap:8px;padding:6px 12px;background:var(--bg2);border-bottom:1px solid var(--border);height:40px;flex-shrink:0}
-.topbar .title{font-weight:bold;font-size:14px;margin-right:auto}
-.topbar .vm-state{font-size:11px;padding:2px 8px;border-radius:10px;font-family:var(--mono)}
-.vm-running{background:rgba(78,204,163,.15);color:var(--green)}
-.vm-paused{background:rgba(240,165,0,.15);color:var(--yellow)}
-.vm-stopped{background:rgba(233,69,96,.15);color:var(--red)}
-.body{display:flex;flex:1;overflow:hidden}
-.sidebar{width:220px;background:var(--bg2);border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0}
-.sidebar-header{padding:8px 10px;font-size:11px;color:var(--text2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center}
+
+/* TopBar */
+.topbar{display:flex;align-items:center;gap:6px;padding:0 12px;background:var(--bg2);border-bottom:1px solid var(--border);height:var(--topbar-h);flex-shrink:0}
+.topbar .title{font-weight:700;font-size:15px;margin-right:auto;display:flex;align-items:center;gap:6px}
+.topbar .vm-state{font-size:11px;padding:3px 10px;border-radius:12px;font-family:var(--mono);font-weight:600}
+.vm-running{background:rgba(91,140,90,.12);color:var(--green)}
+.vm-paused{background:rgba(201,154,46,.12);color:var(--yellow)}
+.vm-stopped{background:rgba(196,90,74,.12);color:var(--red)}
+.topbar .menu-btn{display:none}
+@media(max-width:768px){
+  .topbar{padding:0 8px;gap:4px}
+  .topbar .title{font-size:14px}
+  .topbar .desktop-only{display:none}
+  .topbar .menu-btn{display:flex}
+}
+
+/* Body */
+.body{display:flex;flex:1;overflow:hidden;position:relative}
+
+/* Sidebar */
+.sidebar{width:var(--sidebar-w);background:var(--bg2);border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0;transition:transform .25s ease;z-index:20}
+.sidebar-header{padding:10px 12px;font-size:12px;color:var(--text2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-weight:600}
 .file-tree{flex:1;overflow-y:auto;padding:4px 0}
-.file-item{padding:3px 10px;cursor:pointer;font-size:12px;display:flex;align-items:center;gap:4px;white-space:nowrap}
+.file-item{padding:6px 12px;cursor:pointer;font-size:13px;display:flex;align-items:center;gap:6px;white-space:nowrap}
 .file-item:hover{background:var(--bg3)}
-.file-item.active{background:var(--bg3);color:var(--blue)}
-.file-item .icon{width:14px;text-align:center}
-.main{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.file-item.active{background:var(--accent-light);color:var(--accent2)}
+.file-item .icon{width:16px;text-align:center}
+@media(max-width:768px){
+  .sidebar{position:absolute;top:0;left:0;bottom:0;box-shadow:var(--shadow-lg)}
+  .sidebar.hidden-mobile{transform:translateX(-100%)}
+  .sidebar-overlay{position:absolute;inset:0;background:rgba(0,0,0,.3);z-index:15;opacity:1;transition:opacity .25s}
+  .sidebar-overlay.hidden{opacity:0;pointer-events:none}
+}
+
+/* Main */
+.main{flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0}
 .content{flex:1;overflow:hidden;display:flex;flex-direction:column}
-.tabs{display:flex;background:var(--bg2);border-bottom:1px solid var(--border);height:30px;flex-shrink:0;overflow-x:auto}
-.tab{padding:5px 14px;cursor:pointer;font-size:12px;border-right:1px solid var(--border);white-space:nowrap;display:flex;align-items:center;gap:6px}
+
+/* Panel Tabs */
+.tabs{display:flex;background:var(--bg2);border-bottom:1px solid var(--border);height:36px;flex-shrink:0;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tab{padding:8px 16px;cursor:pointer;font-size:13px;border-right:1px solid var(--border);white-space:nowrap;display:flex;align-items:center;gap:6px;transition:background .15s}
 .tab:hover{background:var(--bg3)}
-.tab.active{background:var(--bg);border-bottom:2px solid var(--accent)}
+.tab.active{background:var(--bg);border-bottom:2px solid var(--accent);font-weight:600}
+@media(max-width:768px){
+  .tabs{height:40px}
+  .tab{padding:8px 12px;font-size:12px}
+}
+
+/* Editor */
 .editor-area{flex:1;overflow:hidden;display:flex;flex-direction:column}
-.editor-tabs{display:flex;background:var(--bg2);border-bottom:1px solid var(--border);height:28px;flex-shrink:0;overflow-x:auto}
-.editor-tab{padding:4px 10px;cursor:pointer;font-size:11px;border-right:1px solid var(--border);white-space:nowrap}
+.editor-tabs{display:flex;background:var(--bg2);border-bottom:1px solid var(--border);height:32px;flex-shrink:0;overflow-x:auto}
+.editor-tab{padding:5px 12px;cursor:pointer;font-size:12px;border-right:1px solid var(--border);white-space:nowrap;display:flex;align-items:center;gap:6px}
 .editor-tab:hover{background:var(--bg3)}
-.editor-tab.active{background:var(--bg);color:var(--blue)}
-.editor-content{flex:1;overflow:auto;padding:12px;font-family:var(--mono);font-size:13px;line-height:1.6;white-space:pre;outline:none;tab-size:2}
+.editor-tab.active{background:var(--bg);color:var(--accent2);font-weight:600}
+.editor-content{flex:1;overflow:auto;padding:14px;font-family:var(--mono);font-size:13px;line-height:1.7;white-space:pre;outline:none;tab-size:2;resize:none;border:none;width:100%;height:100%;background:var(--bg);color:var(--text)}
 .editor-content:focus{outline:none}
-.terminal{height:200px;background:#0a0a1a;border-top:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0}
-.terminal-header{display:flex;align-items:center;gap:8px;padding:4px 10px;background:var(--bg2);border-bottom:1px solid var(--border);font-size:11px;flex-shrink:0}
-.terminal-body{flex:1;overflow-y:auto;padding:6px 10px;font-family:var(--mono);font-size:12px;line-height:1.5}
-.terminal-input-line{display:flex;align-items:center;gap:6px;padding:2px 10px;font-family:var(--mono);font-size:12px}
-.terminal-input{flex:1;background:transparent;border:none;outline:none;color:var(--text);font-family:var(--mono);font-size:12px}
-.statusbar{display:flex;align-items:center;gap:16px;padding:3px 12px;background:var(--bg2);border-top:1px solid var(--border);font-size:11px;color:var(--text2);height:24px;flex-shrink:0}
-.statusbar .item{display:flex;align-items:center;gap:4px}
-.browser-panel{display:flex;flex-direction:column;height:100%;background:#0a0a1a}
-.browser-toolbar{display:flex;align-items:center;gap:4px;padding:6px;background:var(--bg2);border-bottom:1px solid var(--border);flex-shrink:0}
-.browser-toolbar input{flex:1}
-.browser-canvas-wrap{flex:1;overflow:auto;display:flex;align-items:center;justify-content:center;position:relative}
-.browser-canvas{border:1px solid var(--border);box-shadow:0 4px 20px rgba(0,0,0,.5)}
-.browser-empty{color:var(--text2);text-align:center;padding:40px}
+@media(max-width:768px){
+  .editor-content{font-size:12px;padding:10px}
+}
+
+/* Terminal */
+.terminal{height:var(--terminal-h);background:#1E1B16;border-top:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0;transition:height .25s}
+.terminal.collapsed{height:32px}
+.terminal-header{display:flex;align-items:center;gap:8px;padding:6px 12px;background:#2A2620;border-bottom:1px solid #3A3530;font-size:12px;flex-shrink:0;color:#C4B8A8}
+.terminal-body{flex:1;overflow-y:auto;padding:8px 12px;font-family:var(--mono);font-size:12px;line-height:1.6;color:#D4C8B8}
+.terminal-input-line{display:flex;align-items:center;gap:6px;padding:4px 12px;font-family:var(--mono);font-size:12px;background:#1E1B16}
+.terminal-input{flex:1;background:transparent;border:none;outline:none;color:#D4C8B8;font-family:var(--mono);font-size:12px}
+.terminal-prompt{color:#8BC48A;flex-shrink:0}
+@media(max-width:768px){
+  .terminal{height:160px}
+  .terminal.collapsed{height:32px}
+}
+
+/* StatusBar */
+.statusbar{display:flex;align-items:center;gap:12px;padding:4px 12px;background:var(--bg2);border-top:1px solid var(--border);font-size:11px;color:var(--text2);height:var(--statusbar-h);flex-shrink:0;overflow-x:auto;-webkit-overflow-scrolling:touch;white-space:nowrap}
+.statusbar .item{display:flex;align-items:center;gap:3px;flex-shrink:0}
+@media(max-width:768px){
+  .statusbar{font-size:10px;gap:8px;padding:4px 8px}
+  .statusbar .item.opt{display:none}
+}
+
+/* Browser */
+.browser-panel{display:flex;flex-direction:column;height:100%;background:#1E1B16}
+.browser-toolbar{display:flex;align-items:center;gap:4px;padding:6px 8px;background:var(--bg2);border-bottom:1px solid var(--border);flex-shrink:0}
+.browser-toolbar input{flex:1;min-width:0}
+.browser-canvas-wrap{flex:1;overflow:auto;display:flex;align-items:center;justify-content:center;position:relative;background:#1E1B16}
+.browser-canvas{border:1px solid var(--border2);box-shadow:var(--shadow-lg);max-width:100%;max-height:100%}
+.browser-empty{color:var(--text3);text-align:center;padding:40px 20px}
 .browser-tabs{display:flex;gap:1px;padding:0 6px;background:var(--bg2);flex-shrink:0;overflow-x:auto}
-.browser-tab{padding:4px 10px;font-size:11px;cursor:pointer;border:1px solid transparent;border-radius:4px 4px 0 0;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis}
+.browser-tab{padding:5px 12px;font-size:12px;cursor:pointer;border:1px solid transparent;border-radius:6px 6px 0 0;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:4px}
 .browser-tab.active{background:var(--bg);border-color:var(--border)}
-.devtools{display:flex;flex-direction:column;height:160px;border-top:2px solid var(--border);flex-shrink:0}
+.browser-tab .close{opacity:.5;cursor:pointer}
+.browser-tab .close:hover{opacity:1}
+.devtools{display:flex;flex-direction:column;height:160px;border-top:2px solid var(--border);flex-shrink:0;background:var(--bg2)}
 .devtools-tabs{display:flex;background:var(--bg2);border-bottom:1px solid var(--border);flex-shrink:0}
-.devtools-tab{padding:4px 12px;cursor:pointer;font-size:11px;border-right:1px solid var(--border)}
-.devtools-tab.active{background:var(--bg);color:var(--blue)}
-.devtools-content{flex:1;overflow-y:auto;padding:6px 10px;font-family:var(--mono);font-size:11px;line-height:1.5}
-.snapshot-item{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--border)}
+.devtools-tab{padding:5px 14px;cursor:pointer;font-size:12px;border-right:1px solid var(--border)}
+.devtools-tab.active{background:var(--bg);color:var(--accent2);font-weight:600}
+.devtools-content{flex:1;overflow-y:auto;padding:8px 12px;font-family:var(--mono);font-size:11px;line-height:1.6}
+@media(max-width:768px){
+  .devtools{height:140px}
+}
+
+/* Lists */
+.snapshot-item{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--border)}
 .snapshot-item:hover{background:var(--bg2)}
-.net-log-entry{padding:3px 10px;border-bottom:1px solid rgba(255,255,255,.03);font-family:var(--mono);font-size:11px}
+.net-log-entry{padding:4px 12px;border-bottom:1px solid var(--border);font-family:var(--mono);font-size:11px}
 .net-allowed{color:var(--green)}
 .net-denied{color:var(--red)}
-.console-entry{padding:2px 10px;font-family:var(--mono);font-size:11px;border-bottom:1px solid rgba(255,255,255,.03)}
+.console-entry{padding:3px 12px;font-family:var(--mono);font-size:11px;border-bottom:1px solid var(--border)}
 .console-log{color:var(--text)}
 .console-error{color:var(--red)}
 .console-warn{color:var(--yellow)}
 .console-info{color:var(--blue)}
-.project-card{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:16px;cursor:pointer;transition:border-color .2s}
-.project-card:hover{border-color:var(--accent)}
-.project-card h3{font-size:15px;margin-bottom:4px}
-.project-card p{font-size:11px;color:var(--text2)}
-.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:100}
-.modal{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:20px;min-width:320px;max-width:500px}
-.modal h2{font-size:16px;margin-bottom:12px}
-.modal-field{margin-bottom:10px}
-.modal-field label{display:block;font-size:11px;color:var(--text2);margin-bottom:4px}
-.modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
-.resource-bar{height:6px;border-radius:3px;background:var(--bg);overflow:hidden;margin-top:2px}
-.resource-fill{height:100%;border-radius:3px;transition:width .3s}
+
+/* Project cards */
+.project-card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);padding:18px;cursor:pointer;transition:all .2s;box-shadow:var(--shadow)}
+.project-card:hover{border-color:var(--accent);box-shadow:var(--shadow-lg);transform:translateY(-2px)}
+.project-card h3{font-size:16px;margin-bottom:4px}
+.project-card p{font-size:12px;color:var(--text2)}
+
+/* Modal */
+.modal-overlay{position:fixed;inset:0;background:rgba(45,42,38,.4);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;z-index:100;padding:20px}
+.modal{background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:24px;min-width:320px;max-width:500px;width:100%;box-shadow:var(--shadow-lg)}
+.modal h2{font-size:18px;margin-bottom:16px}
+.modal-field{margin-bottom:12px}
+.modal-field label{display:block;font-size:12px;color:var(--text2);margin-bottom:5px;font-weight:600}
+.modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
+
+/* Resource */
+.resource-bar{height:8px;border-radius:4px;background:var(--bg3);overflow:hidden;margin-top:3px}
+.resource-fill{height:100%;border-radius:4px;transition:width .4s}
+
+/* Utils */
 .hidden{display:none!important}
 .muted{color:var(--text2)}
 .green{color:var(--green)}
@@ -100,49 +187,56 @@ input:focus{border-color:var(--blue)}
 .red{color:var(--red)}
 .blue{color:var(--blue)}
 .mono{font-family:var(--mono)}
-.scroll-y{overflow-y:auto}
-.p8{padding:8px}
-.gap4{gap:4px}
-.flex{display:flex}
-.flex1{flex:1}
+.scroll-y{overflow-y:auto;-webkit-overflow-scrolling:touch}
+.p8{padding:8px}.p12{padding:12px}
+.gap4{gap:4px}.gap8{gap:8px}
+.flex{display:flex}.flex1{flex:1}
 .col{flex-direction:column}
 .aic{align-items:center}
 .jcsb{justify-content:space-between}
 .wrap{flex-wrap:wrap}
-.mt4{margin-top:4px}
-.mb8{margin-bottom:8px}
+.mt4{margin-top:4px}.mt8{margin-top:8px}
+.mb8{margin-bottom:8px}.mb12{margin-bottom:12px}
 .text-center{text-align:center}
+.fw6{font-weight:600}
+
+/* Mobile bottom nav */
+.mobile-nav{display:none}
+@media(max-width:768px){
+  .mobile-nav{display:flex;position:fixed;bottom:0;left:0;right:0;background:var(--bg2);border-top:1px solid var(--border);height:50px;z-index:30;justify-content:space-around;align-items:center;box-shadow:0 -2px 8px rgba(180,160,130,.1)}
+  .mobile-nav-item{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10px;color:var(--text2);cursor:pointer;padding:4px 12px;border-radius:8px;transition:all .15s}
+  .mobile-nav-item.active{color:var(--accent)}
+  .mobile-nav-item:active{transform:scale(.92)}
+  .mobile-nav-icon{font-size:18px}
+  #app{padding-bottom:50px}
+  .body{padding-bottom:50px}
+}
 </style>
 </head>
 <body>
 <div id="app"></div>
 <script>
 "use strict";
-// ═══════════════════════════════════════════════════════════════════
-// SamWebOS — Single-file WebOS Dev Sandbox
-// ═══════════════════════════════════════════════════════════════════
 
 // ── EventBus ──
-const EventBus = {
+var EventBus = {
   _h: {},
-  on(t, cb) { (this._h[t] = this._h[t] || []).push(cb); return () => { this._h[t] = this._h[t].filter(function(c) { return c !== cb; }); }; },
-  emit(t, d) { (this._h[t] || []).forEach(function(cb) { try { cb(d); } catch(e) { console.error(e); } }); }
+  on: function(t, cb) { (this._h[t] = this._h[t] || []).push(cb); return function() { this._h[t] = this._h[t].filter(function(c) { return c !== cb; }); }.bind(this); },
+  emit: function(t, d) { (this._h[t] || []).forEach(function(cb) { try { cb(d); } catch(e) { console.error(e); } }); }
 };
 
 // ── State ──
-const State = {
+var State = {
   view: 'projects',
   vmState: 'stopped',
   bootProgress: 0,
   bootStep: '',
   projects: [],
   activeProject: null,
-  files: {},
   openFiles: [],
   activeFile: null,
   activePanel: 'editor',
   terminalHistory: [],
-  terminalInput: '',
   cmdHistory: [],
   cmdHistoryIdx: -1,
   browserTabs: [],
@@ -156,10 +250,13 @@ const State = {
   networkLogs: [],
   resource: { cpu: 0, mem: 0, disk: 0, uptime: 0 },
   config: { fullOsBrowser: true, idleTimeoutMs: 300000, maxConcurrentVMs: 3 },
-  toasts: [],
   modal: null,
+  sidebarOpen: false,
+  terminalCollapsed: false,
   _renderScheduled: false
 };
+
+function isMobile() { return window.innerWidth <= 768; }
 
 function scheduleRender() {
   if (State._renderScheduled) return;
@@ -170,32 +267,23 @@ function scheduleRender() {
   });
 }
 
-// ── AlpineFS — Virtual Alpine Linux File System ──
-const AlpineFS = {
+// ── AlpineFS ──
+var AlpineFS = {
   fs: {},
   cwd: '/workspace',
-  init() {
+  init: function() {
     this.fs = {
-      '/': { type: 'dir' },
-      '/bin': { type: 'dir' },
-      '/etc': { type: 'dir' },
+      '/': { type: 'dir' }, '/bin': { type: 'dir' }, '/etc': { type: 'dir' },
       '/etc/os-release': { type: 'file', content: 'NAME="Alpine Linux"\nVERSION_ID=3.20\nPRETTY_NAME="Alpine Linux v3.20"' },
       '/etc/hostname': { type: 'file', content: 'samwebos' },
-      '/home': { type: 'dir' },
-      '/home/dev': { type: 'dir' },
-      '/lib': { type: 'dir' },
-      '/opt': { type: 'dir' },
-      '/tmp': { type: 'dir' },
-      '/usr': { type: 'dir' },
-      '/usr/bin': { type: 'dir' },
-      '/usr/lib': { type: 'dir' },
-      '/usr/share': { type: 'dir' },
-      '/var': { type: 'dir' },
-      '/var/log': { type: 'dir' },
+      '/home': { type: 'dir' }, '/home/dev': { type: 'dir' },
+      '/lib': { type: 'dir' }, '/opt': { type: 'dir' }, '/tmp': { type: 'dir' },
+      '/usr': { type: 'dir' }, '/usr/bin': { type: 'dir' }, '/usr/lib': { type: 'dir' },
+      '/usr/share': { type: 'dir' }, '/var': { type: 'dir' }, '/var/log': { type: 'dir' },
       '/workspace': { type: 'dir' }
     };
   },
-  ensureProject() {
+  ensureProject: function() {
     if (!State.activeProject) return;
     var p = State.activeProject;
     if (!this.fs['/workspace/' + p.name + '.go']) {
@@ -211,30 +299,28 @@ const AlpineFS = {
       this.fs['/workspace/README.md'] = { type: 'file', content: '# ' + p.name + '\n\nBuilt with SamWebOS.\n' };
     }
   },
-  read(path) { return this.fs[path] || null; },
-  write(path, content) { this.fs[path] = { type: 'file', content: content }; EventBus.emit('fs:file-changed', path); },
-  mkdir(path) { this.fs[path] = { type: 'dir' }; },
-  rm(path) { delete this.fs[path]; var me = this; Object.keys(this.fs).forEach(function(k) { if (k.startsWith(path + '/')) delete me.fs[k]; }); },
-  list(dir) {
+  read: function(path) { return this.fs[path] || null; },
+  write: function(path, content) { this.fs[path] = { type: 'file', content: content }; EventBus.emit('fs:file-changed', path); },
+  mkdir: function(path) { this.fs[path] = { type: 'dir' }; },
+  rm: function(path) { delete this.fs[path]; var me = this; Object.keys(this.fs).forEach(function(k) { if (k.indexOf(path + '/') === 0) delete me.fs[k]; }); },
+  list: function(dir) {
     var result = [];
     var me = this;
     Object.keys(this.fs).forEach(function(k) {
       if (k === dir) return;
       var parent = k.substring(0, k.lastIndexOf('/'));
-      if (parent === dir || (dir === '/' && k.split('/').length === 2)) {
-        if (dir === '/') {
-          if (k.split('/').length === 2 && !k.includes('/', 1)) result.push(k);
-        } else {
-          if (parent === dir) result.push(k);
-        }
+      if (dir === '/') {
+        if (k.split('/').length === 2 && k.indexOf('/', 1) === -1) result.push(k);
+      } else {
+        if (parent === dir) result.push(k);
       }
     });
     return result.sort();
   },
-  exists(path) { return !!this.fs[path]; },
-  isDir(path) { return this.fs[path] && this.fs[path].type === 'dir'; },
-  resolve(name) {
-    if (name.startsWith('/')) return name;
+  exists: function(path) { return !!this.fs[path]; },
+  isDir: function(path) { return this.fs[path] && this.fs[path].type === 'dir'; },
+  resolve: function(name) {
+    if (name.charAt(0) === '/') return name;
     if (name === '.') return this.cwd;
     if (name === '..') { var p = this.cwd.split('/'); p.pop(); return p.join('/') || '/'; }
     return this.cwd + '/' + name;
@@ -242,9 +328,8 @@ const AlpineFS = {
 };
 
 // ── Shell ──
-const Shell = {
-  processes: [],
-  exec(cmd) {
+var Shell = {
+  exec: function(cmd) {
     var parts = cmd.trim().split(/\s+/);
     var name = parts[0];
     var args = parts.slice(1);
@@ -253,87 +338,34 @@ const Shell = {
       ls: function() {
         var dir = args[0] ? AlpineFS.resolve(args[0]) : AlpineFS.cwd;
         var items = AlpineFS.list(dir);
-        return items.map(function(p) {
-          var name = p.split('/').pop();
-          return AlpineFS.isDir(p) ? name + '/' : name;
-        }).join('  ') || '(empty)';
+        return items.map(function(p) { var n = p.split('/').pop(); return AlpineFS.isDir(p) ? n + '/' : n; }).join('  ') || '(empty)';
       },
-      cd: function() {
-        var path = args[0] ? AlpineFS.resolve(args[0]) : '/workspace';
-        if (AlpineFS.isDir(path)) { AlpineFS.cwd = path; return ''; }
-        return 'cd: ' + args[0] + ': No such directory';
-      },
+      cd: function() { var p = args[0] ? AlpineFS.resolve(args[0]) : '/workspace'; if (AlpineFS.isDir(p)) { AlpineFS.cwd = p; return ''; } return 'cd: ' + args[0] + ': No such directory'; },
       pwd: function() { return AlpineFS.cwd; },
-      cat: function() {
-        if (!args[0]) return 'cat: missing operand';
-        var path = AlpineFS.resolve(args[0]);
-        var f = AlpineFS.read(path);
-        return f ? f.content : 'cat: ' + args[0] + ': No such file';
-      },
+      cat: function() { if (!args[0]) return 'cat: missing operand'; var f = AlpineFS.read(AlpineFS.resolve(args[0])); return f ? f.content : 'cat: ' + args[0] + ': No such file'; },
       echo: function() { return args.join(' '); },
-      mkdir: function() {
-        if (!args[0]) return 'mkdir: missing operand';
-        AlpineFS.mkdir(AlpineFS.resolve(args[0]));
-        return '';
-      },
-      rm: function() {
-        if (!args[0]) return 'rm: missing operand';
-        var path = AlpineFS.resolve(args[args[0].startsWith('-') ? 1 : 0] || args[0]);
-        AlpineFS.rm(path);
-        return '';
-      },
-      touch: function() {
-        if (!args[0]) return 'touch: missing operand';
-        var path = AlpineFS.resolve(args[0]);
-        if (!AlpineFS.exists(path)) AlpineFS.write(path, '');
-        return '';
-      },
-      go: function() {
-        if (args[0] === 'version' || args[0] === 'env') return 'go version go1.22.0 linux/amd64';
-        if (args[0] === 'build') return '✅ Built successfully (linux/amd64, static binary)';
-        if (args[0] === 'run') return 'Server starting on :8080\n✅ Go server running (PID 42)';
-        if (args[0] === 'mod') return 'go: created go.mod';
-        return 'Go toolchain ready. Usage: go build|run|mod|version';
-      },
-      python3: function() {
-        if (!args[0]) return 'Python 3.12.1 (main, Jan 10 2024) [GCC 13.2.0] on linux\nType "help" for more.';
-        return '✅ Python script executed\nServer on :8080';
-      },
-      gcc: function() { return '✅ Compiled: a.out (ELF 64-bit LSB executable, x86-64, statically linked)'; },
-      curl: function() {
-        var url = args.find(function(a) { return a.startsWith('http'); }) || args[0];
-        if (!url) return 'curl: try \'curl <url>\'';
-        if (url.includes('127.0.0.1:8080') || url.includes('localhost:8080')) return '<h1>Hello from ' + (State.activeProject ? State.activeProject.name : 'app') + '!</h1>';
-        if (!State.networkPolicy.allowOutbound) return 'curl: (28) Connection timed out — outbound blocked by policy';
-        return 'HTTP/1.1 200 OK\nContent-Type: text/html\n\n<!DOCTYPE html><html><body>External site content</body></html>';
-      },
-      wget: function() { return '✅ Downloaded: ' + (args[0] || 'file'); },
+      mkdir: function() { if (!args[0]) return 'mkdir: missing operand'; AlpineFS.mkdir(AlpineFS.resolve(args[0])); return ''; },
+      rm: function() { if (!args[0]) return 'rm: missing operand'; var p = AlpineFS.resolve(args[args[0].charAt(0) === '-' ? 1 : 0] || args[0]); AlpineFS.rm(p); return ''; },
+      touch: function() { if (!args[0]) return 'touch: missing operand'; var p = AlpineFS.resolve(args[0]); if (!AlpineFS.exists(p)) AlpineFS.write(p, ''); return ''; },
+      go: function() { if (args[0] === 'version' || args[0] === 'env') return 'go version go1.22.0 linux/amd64'; if (args[0] === 'build') return '\u2705 Built successfully (linux/amd64, static binary)'; if (args[0] === 'run') return 'Server starting on :8080\n\u2705 Go server running (PID 42)'; if (args[0] === 'mod') return 'go: created go.mod'; return 'Go toolchain ready. Usage: go build|run|mod|version'; },
+      python3: function() { if (!args[0]) return 'Python 3.12.1 (main, Jan 10 2024) [GCC 13.2.0] on linux'; return '\u2705 Python script executed\nServer on :8080'; },
+      gcc: function() { return '\u2705 Compiled: a.out (ELF 64-bit LSB executable, x86-64, statically linked)'; },
+      curl: function() { var u = args.find(function(a) { return a.indexOf('http') === 0; }) || args[0]; if (!u) return 'curl: try \'curl <url>\''; if (u.indexOf('127.0.0.1:8080') !== -1 || u.indexOf('localhost:8080') !== -1) return '<h1>Hello from ' + (State.activeProject ? State.activeProject.name : 'app') + '!</h1>'; if (!State.networkPolicy.allowOutbound) return 'curl: (28) Connection timed out \u2014 outbound blocked by policy'; return 'HTTP/1.1 200 OK\nContent-Type: text/html\n\n<!DOCTYPE html><html><body>External site content</body></html>'; },
+      wget: function() { return '\u2705 Downloaded: ' + (args[0] || 'file'); },
       ps: function() { return 'PID TTY TIME CMD\n  1 ?  00:00 init\n 42 ?  00:00 go run main.go'; },
       apk: function() { return 'OK: ' + (args[1] || 'package') + ' installed'; },
-      vbrowser: function() {
-        var url = args[0] || 'about:blank';
-        VirtualBrowser.launch(url);
-        return '🌐 vbrowser: opening ' + url;
-      },
+      vbrowser: function() { var u = args[0] || 'about:blank'; VirtualBrowser.launch(u); return '\uD83C\uDF10 vbrowser: opening ' + u; },
       find: function() { return AlpineFS.list('/workspace').join('\n') || ''; },
       grep: function() { return args[0] || ''; },
       wc: function() { return '  10  20 100 ' + (args[0] || 'file'); },
-      head: function() {
-        if (!args[0]) return '';
-        var f = AlpineFS.read(AlpineFS.resolve(args[0]));
-        return f ? f.content.split('\n').slice(0, 10).join('\n') : '';
-      },
-      tail: function() {
-        if (!args[0]) return '';
-        var f = AlpineFS.read(AlpineFS.resolve(args[0]));
-        return f ? f.content.split('\n').slice(-10).join('\n') : '';
-      },
+      head: function() { if (!args[0]) return ''; var f = AlpineFS.read(AlpineFS.resolve(args[0])); return f ? f.content.split('\n').slice(0, 10).join('\n') : ''; },
+      tail: function() { if (!args[0]) return ''; var f = AlpineFS.read(AlpineFS.resolve(args[0])); return f ? f.content.split('\n').slice(-10).join('\n') : ''; },
       cp: function() { if (args[0] && args[1]) { var f = AlpineFS.read(AlpineFS.resolve(args[0])); if (f) AlpineFS.write(AlpineFS.resolve(args[1]), f.content); } return ''; },
       mv: function() { if (args[0] && args[1]) { var f = AlpineFS.read(AlpineFS.resolve(args[0])); if (f) { AlpineFS.write(AlpineFS.resolve(args[1]), f.content); AlpineFS.rm(AlpineFS.resolve(args[0])); } } return ''; },
       uname: function() { return args[0] === '-a' ? 'Linux samwebos 6.6.0 #1 SMP x86_64 GNU/Linux' : 'Linux'; },
       free: function() { return '              total        used        free\nMem:       2097152      524288     1572864\nSwap:      1048576           0     1048576'; },
       df: function() { return 'Filesystem  Size  Used Avail Use% Mounted on\n/dev/vda    2.0G  512M  1.5G  26% /'; },
-      strace: function() { return 'execve("' + (args[0] || './a.out') + '", [], 0x7ff) = 0\nbrk(NULL) = 0x555555554000\n✅ Trace complete'; },
+      strace: function() { return 'execve("' + (args[0] || './a.out') + '", [], 0x7ff) = 0\nbrk(NULL) = 0x555555554000\n\u2705 Trace complete'; },
       gdb: function() { return 'GNU gdb (Alpine 14.1) 14.1\n(gdb) '; },
       which: function() { return '/usr/bin/' + (args[0] || ''); },
       chmod: function() { return ''; },
@@ -347,7 +379,7 @@ const Shell = {
 };
 
 // ── VMManager ──
-const VMManager = {
+var VMManager = {
   bootSteps: [
     { p: 15, s: 'Loading QEMU WASM...' },
     { p: 30, s: 'Initializing Alpine Linux 3.20...' },
@@ -357,36 +389,38 @@ const VMManager = {
     { p: 90, s: 'Starting system browser engine...' },
     { p: 100, s: 'System ready.' }
   ],
-  async start() {
+  _timer: null,
+  start: function() {
     State.view = 'boot';
     State.bootProgress = 0;
     State.bootStep = '';
     scheduleRender();
-    for (var i = 0; i < this.bootSteps.length; i++) {
-      State.bootProgress = this.bootSteps[i].p;
-      State.bootStep = this.bootSteps[i].s;
+    var me = this;
+    var i = 0;
+    function nextStep() {
+      if (i >= me.bootSteps.length) {
+        AlpineFS.init();
+        AlpineFS.ensureProject();
+        State.vmState = 'running';
+        State.view = 'ide';
+        State.terminalHistory = ['Alpine Linux 3.20', 'Kernel 6.6.0 on x86_64', '', 'Welcome to SamWebOS! Type "help" for commands.', ''];
+        State.resource = { cpu: 0.12, mem: 128, disk: 256, uptime: 0 };
+        me.startResourceMonitor();
+        scheduleRender();
+        return;
+      }
+      State.bootProgress = me.bootSteps[i].p;
+      State.bootStep = me.bootSteps[i].s;
       scheduleRender();
-      await new Promise(function(r) { setTimeout(r, 400); });
+      i++;
+      setTimeout(nextStep, 400);
     }
-    AlpineFS.init();
-    AlpineFS.ensureProject();
-    State.vmState = 'running';
-    State.view = 'ide';
-    State.terminalHistory = [
-      'Alpine Linux 3.20',
-      'Kernel 6.6.0 on x86_64',
-      '',
-      'Welcome to SamWebOS! Type "help" for commands.',
-      ''
-    ];
-    State.resource = { cpu: 0.12, mem: 128, disk: 256, uptime: 0 };
-    this.startResourceMonitor();
-    scheduleRender();
+    nextStep();
   },
-  pause() { State.vmState = 'paused'; this.stopResourceMonitor(); scheduleRender(); },
-  resume() { State.vmState = 'running'; this.startResourceMonitor(); scheduleRender(); },
-  destroy() { State.vmState = 'stopped'; this.stopResourceMonitor(); State.view = 'projects'; scheduleRender(); },
-  startResourceMonitor() {
+  pause: function() { State.vmState = 'paused'; this.stopResourceMonitor(); scheduleRender(); },
+  resume: function() { State.vmState = 'running'; this.startResourceMonitor(); scheduleRender(); },
+  destroy: function() { State.vmState = 'stopped'; this.stopResourceMonitor(); State.view = 'projects'; scheduleRender(); },
+  startResourceMonitor: function() {
     var me = this;
     this.stopResourceMonitor();
     this._timer = setInterval(function() {
@@ -395,48 +429,39 @@ const VMManager = {
       State.resource.mem = 128 + Math.floor(Math.random() * 64);
       State.resource.disk = 256 + Math.floor(Math.random() * 32);
       State.resource.uptime += 3;
-      EventBus.emit('vm:resource', State.resource);
     }, 3000);
   },
-  stopResourceMonitor() { if (this._timer) { clearInterval(this._timer); this._timer = null; } },
-  async saveSnapshot(label) {
+  stopResourceMonitor: function() { if (this._timer) { clearInterval(this._timer); this._timer = null; } },
+  saveSnapshot: function(label) {
     var snap = { id: 'snap_' + Date.now(), label: label || 'Snapshot ' + new Date().toLocaleTimeString(), createdAt: Date.now(), tabs: State.browserTabs.map(function(t) { return { url: t.url, title: t.title }; }) };
     State.snapshots.unshift(snap);
-    State.terminalHistory.push('📸 Snapshot saved: ' + snap.label);
+    State.terminalHistory.push('\uD83D\uDCF8 Snapshot saved: ' + snap.label);
     scheduleRender();
     return snap;
   },
-  restoreSnapshot(id) {
+  restoreSnapshot: function(id) {
     var snap = State.snapshots.find(function(s) { return s.id === id; });
     if (!snap) return;
     State.browserTabs = [];
-    var me = this;
-    if (snap.tabs) {
-      snap.tabs.forEach(function(t) { VirtualBrowser.openUrl(t.url); });
-    }
-    State.terminalHistory.push('🔄 Snapshot restored: ' + snap.label);
+    if (snap.tabs) { snap.tabs.forEach(function(t) { VirtualBrowser.openUrl(t.url); }); }
+    State.terminalHistory.push('\uD83D\uDD04 Snapshot restored: ' + snap.label);
     scheduleRender();
   }
 };
 
 // ── VirtualBrowser ──
-const VirtualBrowser = {
-  canvas: null,
-  ctx: null,
-  frameTimer: null,
-  launch(url) {
-    if (!State.config.fullOsBrowser) {
-      State.terminalHistory.push('⚠ Browser in bridge mode (fullOsBrowser=false)');
-      scheduleRender();
-    }
+var VirtualBrowser = {
+  _currentHtml: '',
+  _frameTimer: null,
+  launch: function(url) {
     this.openUrl(url);
     State.activePanel = 'browser';
     scheduleRender();
     var me = this;
     setTimeout(function() { me.startFrameStream(); }, 100);
   },
-  openUrl(url) {
-    var tab = { id: 'tab_' + Date.now(), url: url, title: url.replace(/^https?:\/\//, '').split('/')[0] || 'New Tab', history: [url], historyIndex: 0, isLoading: true, canGoBack: false, canGoForward: false };
+  openUrl: function(url) {
+    var tab = { id: 'tab_' + Date.now(), url: url, title: this.getPageTitle(url), history: [url], historyIndex: 0, isLoading: true, canGoBack: false, canGoForward: false };
     State.browserTabs.push(tab);
     State.activeBrowserTab = tab.id;
     EventBus.emit('browser:tab-opened', tab);
@@ -450,207 +475,137 @@ const VirtualBrowser = {
     }, 600);
     scheduleRender();
   },
-  getPageTitle(url) {
-    if (url.startsWith('file://') || url.startsWith('/workspace')) return url.split('/').pop() || 'Local File';
-    if (url.includes('127.0.0.1:8080') || url.includes('localhost:8080')) return 'Local Server :8080';
+  getPageTitle: function(url) {
+    if (url.indexOf('file://') === 0 || url.indexOf('/workspace') === 0) return url.split('/').pop() || 'Local File';
+    if (url.indexOf('127.0.0.1:8080') !== -1 || url.indexOf('localhost:8080') !== -1) return 'Local Server :8080';
     return url.replace(/^https?:\/\//, '').split('/')[0];
   },
-  renderPage(url) {
+  renderPage: function(url) {
     var html = '';
-    if (url.startsWith('file://') || url.startsWith('/workspace')) {
+    if (url.indexOf('file://') === 0 || url.indexOf('/workspace') === 0) {
       var path = url.replace(/^file:\/\//, '');
       var f = AlpineFS.read(path);
       html = f ? f.content : '<h1>File not found: ' + path + '</h1>';
-    } else if (url.includes('127.0.0.1:8080') || url.includes('localhost:8080')) {
-      var goFile = AlpineFS.read('/workspace/' + (State.activeProject ? State.activeProject.name : '') + '.go');
-      html = goFile ? '<h1>Hello from ' + State.activeProject.name + '!</h1>' : '<h1>Server running</h1>';
+    } else if (url.indexOf('127.0.0.1:8080') !== -1 || url.indexOf('localhost:8080') !== -1) {
+      html = '<h1>Hello from ' + (State.activeProject ? State.activeProject.name : 'app') + '!</h1>';
     } else {
       html = '<html><body><h1>External Page</h1><p>URL: ' + url + '</p></body></html>';
     }
     this._currentHtml = html;
-    // Generate console entries
-    var scriptMatches = html.match(/<script[^>]*>([\s\S]*?)<\/script>/gi) || [];
     var me = this;
+    var scriptMatches = html.match(/<script[^>]*>([\s\S]*?)<\/script>/gi) || [];
     scriptMatches.forEach(function(s) {
       var code = s.replace(/<\/?script[^>]*>/gi, '');
-      if (code.includes('console.log')) {
+      if (code.indexOf('console.log') !== -1) {
         var m = code.match(/console\.log\(["'](.+?)["']\)/);
-        if (m) {
-          State.browserConsole.push({ level: 'log', message: m[1], source: url, line: 1, timestamp: Date.now() });
-          EventBus.emit('browser:console', State.browserConsole[State.browserConsole.length - 1]);
-        }
+        if (m) { State.browserConsole.push({ level: 'log', message: m[1], source: url, line: 1, timestamp: Date.now() }); }
       }
     });
-    // Generate network entries
-    State.browserNetwork.push({
-      id: 'net_' + Date.now(), url: url, method: 'GET', status: 200, statusText: 'OK',
-      mimeType: 'text/html',
-      requestHeaders: { 'Accept': 'text/html' },
-      responseHeaders: { 'Content-Type': 'text/html', 'Content-Length': html.length.toString() },
-      timing: { queued: 0, sent: 5, received: 120, total: 125 },
-      size: { request: 120, response: html.length }
-    });
+    State.browserNetwork.push({ id: 'net_' + Date.now(), url: url, method: 'GET', status: 200, statusText: 'OK', mimeType: 'text/html', timing: { total: 125 }, size: { request: 120, response: html.length } });
     EventBus.emit('browser:network', State.browserNetwork[State.browserNetwork.length - 1]);
   },
-  startFrameStream() {
+  startFrameStream: function() {
     var me = this;
     this.stopFrameStream();
-    this.frameTimer = setInterval(function() {
+    this._frameTimer = setInterval(function() {
       var canvas = document.getElementById('browserCanvas');
       if (!canvas) return;
       var ctx = canvas.getContext('2d');
-      canvas.width = 1280;
-      canvas.height = 720;
-      // Background
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      // Render HTML content to canvas (simplified)
+      canvas.width = 1280; canvas.height = 720;
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
       var html = me._currentHtml || '';
-      ctx.fillStyle = '#333333';
-      ctx.font = '16px sans-serif';
+      ctx.fillStyle = '#333333'; ctx.font = '16px sans-serif';
       var lines = me.extractText(html).split('\n');
-      var y = 40;
+      var y = 50;
       for (var i = 0; i < lines.length && y < canvas.height - 20; i++) {
         var line = lines[i].trim();
         if (!line) { y += 10; continue; }
-        if (line.startsWith('#')) { ctx.font = 'bold 24px sans-serif'; ctx.fillText(line, 30, y); y += 32; ctx.font = '16px sans-serif'; }
-        else if (line.startsWith('<')) { y += 4; continue; }
+        if (line.charAt(0) === '#') { ctx.font = 'bold 24px sans-serif'; ctx.fillText(line, 30, y); y += 32; ctx.font = '16px sans-serif'; }
+        else if (line.charAt(0) === '<') { y += 4; continue; }
         else { ctx.fillText(line, 30, y); y += 22; }
       }
-      // Tab bar
-      ctx.fillStyle = '#1a1a2e';
-      ctx.fillRect(0, 0, canvas.width, 30);
-      ctx.fillStyle = '#4a9eff';
-      ctx.font = '12px monospace';
+      ctx.fillStyle = '#F5F0E8'; ctx.fillRect(0, 0, canvas.width, 30);
+      ctx.fillStyle = '#D97757'; ctx.font = '12px monospace';
       var tabX = 10;
-      State.browserTabs.forEach(function(t) {
-        ctx.fillText(t.title.substring(0, 20), tabX, 20);
-        tabX += 160;
-      });
+      State.browserTabs.forEach(function(t) { ctx.fillText(t.title.substring(0, 20), tabX, 20); tabX += 160; });
     }, 200);
   },
-  stopFrameStream() { if (this.frameTimer) { clearInterval(this.frameTimer); this.frameTimer = null; } },
-  extractText(html) {
-    return html
-      .replace(/<!DOCTYPE[^>]*>/gi, '')
-      .replace(/<script[\s\S]*?<\/script>/gi, '')
-      .replace(/<style[\s\S]*?<\/style>/gi, '')
-      .replace(/<\/?(html|head|body|div|p|h1|h2|h3|ul|li|table|tr|td)[^>]*>/gi, '\n')
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<[^>]+>/g, '')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+  stopFrameStream: function() { if (this._frameTimer) { clearInterval(this._frameTimer); this._frameTimer = null; } },
+  extractText: function(html) {
+    return html.replace(/<!DOCTYPE[^>]*>/gi, '').replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<\/?(html|head|body|div|p|h1|h2|h3|ul|li|table|tr|td)[^>]*>/gi, '\n').replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '').replace(/\n{3,}/g, '\n\n').trim();
   },
-  closeTab(id) {
+  closeTab: function(id) {
     State.browserTabs = State.browserTabs.filter(function(t) { return t.id !== id; });
-    if (State.activeBrowserTab === id) State.activeBrowserTab = State.browserTabs[0] ? State.browserTabs[0].id : null;
+    if (State.activeBrowserTab === id) State.activeBrowserTab = State.browserTabs.length > 0 ? State.browserTabs[0].id : null;
     EventBus.emit('browser:tab-closed', id);
     scheduleRender();
   },
-  goBack() { var t = State.browserTabs.find(function(x) { return x.id === State.activeBrowserTab; }); if (t && t.historyIndex > 0) { t.historyIndex--; t.url = t.history[t.historyIndex]; this.renderPage(t.url); scheduleRender(); } },
-  goForward() { var t = State.browserTabs.find(function(x) { return x.id === State.activeBrowserTab; }); if (t && t.historyIndex < t.history.length - 1) { t.historyIndex++; t.url = t.history[t.historyIndex]; this.renderPage(t.url); scheduleRender(); } },
-  reload() { var t = State.browserTabs.find(function(x) { return x.id === State.activeBrowserTab; }); if (t) { t.isLoading = true; this.renderPage(t.url); t.isLoading = false; scheduleRender(); } },
-  evalJS(expr) {
+  goBack: function() { var t = State.browserTabs.find(function(x) { return x.id === State.activeBrowserTab; }); if (t && t.historyIndex > 0) { t.historyIndex--; t.url = t.history[t.historyIndex]; this.renderPage(t.url); scheduleRender(); } },
+  goForward: function() { var t = State.browserTabs.find(function(x) { return x.id === State.activeBrowserTab; }); if (t && t.historyIndex < t.history.length - 1) { t.historyIndex++; t.url = t.history[t.historyIndex]; this.renderPage(t.url); scheduleRender(); } },
+  reload: function() { var t = State.browserTabs.find(function(x) { return x.id === State.activeBrowserTab; }); if (t) { t.isLoading = true; this.renderPage(t.url); t.isLoading = false; scheduleRender(); } },
+  evalJS: function(expr) {
     State.browserConsole.push({ level: 'log', message: '> ' + expr, source: 'console', line: 0, timestamp: Date.now() });
     var result = 'undefined';
     try {
-      if (expr.includes('document.getElementById')) result = '<element>';
-      else if (expr.includes('1+1')) result = '2';
-      else if (expr.includes('location')) result = State.browserTabs.find(function(t) { return t.id === State.activeBrowserTab; }) ? State.browserTabs.find(function(t) { return t.id === State.activeBrowserTab; }).url : 'about:blank';
+      if (expr.indexOf('document.getElementById') !== -1) result = '<element>';
+      else if (expr.indexOf('1+1') !== -1) result = '2';
       else result = String(eval(expr));
     } catch(e) { result = e.message; State.browserConsole.push({ level: 'error', message: result, source: 'console', line: 0, timestamp: Date.now() }); }
     State.browserConsole.push({ level: 'log', message: result, source: 'console', line: 0, timestamp: Date.now() });
     scheduleRender();
     return result;
-  },
-  captureScreenshot() {
-    var canvas = document.getElementById('browserCanvas');
-    if (!canvas) return null;
-    return canvas.toDataURL('image/png');
   }
 };
 
 // ── NetworkBridge ──
-const NetworkBridge = {
+var NetworkBridge = {
   forwards: [],
-  forwardPort(port) {
-    var existing = this.forwards.find(function(f) { return f.guestPort === port; });
-    if (existing) return existing;
-    var entry = { guestPort: port, hostPort: 9100 + this.forwards.length, localUrl: 'http://127.0.0.1:' + (9100 + this.forwards.length), status: 'active' };
-    this.forwards.push(entry);
-    return entry;
-  },
-  unforwardPort(port) { this.forwards = this.forwards.filter(function(f) { return f.guestPort !== port; }); },
-  checkOutbound(dest) {
-    if (!State.networkPolicy.allowOutbound) {
-      this.log('outbound', dest, 'denied', 'Outbound disabled by policy');
-      return false;
-    }
-    this.log('outbound', dest, 'allowed', '');
-    return true;
-  },
-  log(direction, destination, action, reason) {
-    State.networkLogs.unshift({ id: 'log_' + Date.now() + Math.random(), timestamp: Date.now(), direction: direction, destination: destination, action: action, reason: reason });
-    if (State.networkLogs.length > 100) State.networkLogs = State.networkLogs.slice(0, 100);
-    EventBus.emit('net:log', State.networkLogs[0]);
-  }
+  forwardPort: function(port) { var e = this.forwards.find(function(f) { return f.guestPort === port; }); if (e) return e; var entry = { guestPort: port, hostPort: 9100 + this.forwards.length, localUrl: 'http://127.0.0.1:' + (9100 + this.forwards.length), status: 'active' }; this.forwards.push(entry); return entry; },
+  unforwardPort: function(port) { this.forwards = this.forwards.filter(function(f) { return f.guestPort !== port; }); },
+  checkOutbound: function(dest) { if (!State.networkPolicy.allowOutbound) { this.log('outbound', dest, 'denied', 'Outbound disabled by policy'); return false; } this.log('outbound', dest, 'allowed', ''); return true; },
+  log: function(direction, destination, action, reason) { State.networkLogs.unshift({ id: 'log_' + Date.now() + Math.random(), timestamp: Date.now(), direction: direction, destination: destination, action: action, reason: reason }); if (State.networkLogs.length > 100) State.networkLogs = State.networkLogs.slice(0, 100); EventBus.emit('net:log', State.networkLogs[0]); }
 };
 
 // ── Exporter ──
-const Exporter = {
-  exportProject() {
+var Exporter = {
+  exportProject: function() {
     if (!State.activeProject) return;
     var p = State.activeProject;
     var files = [];
-    Object.keys(AlpineFS.fs).forEach(function(path) {
-      if (path.startsWith('/workspace/') && AlpineFS.fs[path].type === 'file') {
-        files.push({ path: path, content: AlpineFS.fs[path].content, size: AlpineFS.fs[path].content.length });
-      }
-    });
-    var data = {
-      version: 1, projectId: p.id, projectName: p.name, createdAt: Date.now(),
-      files: files, binaries: [],
-      environment: { os: 'Alpine Linux 3.20', arch: 'x86_64', libc: 'musl', goVersion: '1.22', pythonVersion: '3.12', gccVersion: '13.2' },
-      readme: '# ' + p.name + '\n\nExported from SamWebOS.\n\n## Deploy\n```bash\nscp project.tar user@server:~/\ntar xf project.tar\ngo build -o app && ./app\n```'
-    };
+    Object.keys(AlpineFS.fs).forEach(function(path) { if (path.indexOf('/workspace/') === 0 && AlpineFS.fs[path].type === 'file') { files.push({ path: path, content: AlpineFS.fs[path].content, size: AlpineFS.fs[path].content.length }); } });
+    var data = { version: 1, projectId: p.id, projectName: p.name, createdAt: Date.now(), files: files, binaries: [], environment: { os: 'Alpine Linux 3.20', arch: 'x86_64', libc: 'musl', goVersion: '1.22', pythonVersion: '3.12', gccVersion: '13.2' }, readme: '# ' + p.name + '\n\nExported from SamWebOS.' };
     var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url; a.download = p.name + '-export.json'; a.click();
+    var a = document.createElement('a'); a.href = url; a.download = p.name + '-export.json'; a.click();
     URL.revokeObjectURL(url);
-    State.terminalHistory.push('📦 Project exported: ' + files.length + ' files');
+    State.terminalHistory.push('\uD83D\uDCE6 Project exported: ' + files.length + ' files');
     scheduleRender();
   }
 };
 
 // ── ProjectManager ──
-const ProjectManager = {
-  create(name) {
-    var p = { id: 'proj_' + Date.now(), name: name, createdAt: Date.now(), updatedAt: Date.now() };
-    State.projects.push(p);
-    State.activeProject = p;
-    return p;
-  },
-  open(p) { State.activeProject = p; VMManager.start(); },
-  del(id) { State.projects = State.projects.filter(function(p) { return p.id !== id; }); }
+var ProjectManager = {
+  create: function(name) { var p = { id: 'proj_' + Date.now(), name: name, createdAt: Date.now(), updatedAt: Date.now() }; State.projects.push(p); State.activeProject = p; return p; },
+  open: function(p) { State.activeProject = p; VMManager.start(); },
+  del: function(id) { State.projects = State.projects.filter(function(p) { return p.id !== id; }); }
 };
 
 // ═══════════════════════════════════════════════════════════════════
-// Render Functions
+// Render
 // ═══════════════════════════════════════════════════════════════════
 
 function el(tag, attrs, children) {
   var e = document.createElement(tag);
-  if (attrs) {
-    for (var k in attrs) {
-      if (k === 'className') e.className = attrs[k];
-      else if (k === 'onclick') e.onclick = attrs[k];
-      else if (k === 'style') e.setAttribute('style', attrs[k]);
-      else if (k.startsWith('on')) { e.addEventListener(k.slice(2).toLowerCase(), attrs[k]); }
-      else if (k === 'value') e.value = attrs[k];
-      else if (k === 'id') e.id = attrs[k];
-      else e.setAttribute(k, attrs[k]);
-    }
+  if (attrs) for (var k in attrs) {
+    if (k === 'className') e.className = attrs[k];
+    else if (k === 'onclick') e.onclick = attrs[k];
+    else if (k === 'style') e.setAttribute('style', attrs[k]);
+    else if (k.indexOf('on') === 0) e.addEventListener(k.slice(2).toLowerCase(), attrs[k]);
+    else if (k === 'value') e.value = attrs[k];
+    else if (k === 'id') e.id = attrs[k];
+    else e.setAttribute(k, attrs[k]);
   }
   if (children) {
     if (typeof children === 'string') e.textContent = children;
@@ -673,38 +628,31 @@ function render() {
 
 function renderProjectList() {
   var div = el('div', { className: 'boot' });
-  div.appendChild(el('div', { className: 'boot-logo' }, 'SamWebOS'));
+  div.appendChild(el('div', { className: 'boot-logo' }, '\uD83D\uDC27 SamWebOS'));
   div.appendChild(el('div', { className: 'boot-sub' }, 'Alpine Linux Dev Sandbox'));
   var cardWrap = el('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;justify-content:center;max-width:600px' });
   State.projects.forEach(function(p) {
     var card = el('div', { className: 'project-card', onclick: function() { ProjectManager.open(p); } });
     card.appendChild(el('h3', {}, p.name));
     card.appendChild(el('p', {}, 'Created: ' + new Date(p.createdAt).toLocaleString()));
-    var delBtn = el('button', { onclick: function(e) { e.stopPropagation(); ProjectManager.del(p.id); scheduleRender(); } }, 'Delete');
-    card.appendChild(delBtn);
+    card.appendChild(el('button', { style: 'margin-top:8px', onclick: function(e) { e.stopPropagation(); ProjectManager.del(p.id); scheduleRender(); } }, 'Delete'));
     cardWrap.appendChild(card);
   });
   div.appendChild(cardWrap);
-  var newBtn = el('button', { style: 'margin-top:20px;font-size:14px;padding:8px 24px', onclick: function() { State.modal = 'new-project'; scheduleRender(); } }, '＋ New Project');
-  div.appendChild(newBtn);
+  div.appendChild(el('button', { style: 'margin-top:20px;font-size:14px;padding:10px 28px', onclick: function() { State.modal = 'new-project'; scheduleRender(); } }, '\uFF0B New Project'));
   if (State.modal === 'new-project') {
     var overlay = el('div', { className: 'modal-overlay', onclick: function(e) { if (e.target === overlay) { State.modal = null; scheduleRender(); } } });
     var modal = el('div', { className: 'modal' });
     modal.appendChild(el('h2', {}, 'New Project'));
-    var fieldDiv = el('div', { className: 'modal-field' });
-    fieldDiv.appendChild(el('label', {}, 'Project Name'));
+    var fld = el('div', { className: 'modal-field' });
+    fld.appendChild(el('label', {}, 'Project Name'));
     var input = el('input', { type: 'text', placeholder: 'my-app', style: 'width:100%' });
-    fieldDiv.appendChild(input);
-    modal.appendChild(fieldDiv);
-    var actions = el('div', { className: 'modal-actions' });
-    actions.appendChild(el('button', { onclick: function() { State.modal = null; scheduleRender(); } }, 'Cancel'));
-    actions.appendChild(el('button', { className: 'active', onclick: function() {
-      var name = input.value.trim() || 'my-app';
-      ProjectManager.create(name);
-      State.modal = null;
-      VMManager.start();
-    } }, 'Create & Start'));
-    modal.appendChild(actions);
+    fld.appendChild(input);
+    modal.appendChild(fld);
+    var act = el('div', { className: 'modal-actions' });
+    act.appendChild(el('button', { onclick: function() { State.modal = null; scheduleRender(); } }, 'Cancel'));
+    act.appendChild(el('button', { className: 'active', onclick: function() { var n = input.value.trim() || 'my-app'; ProjectManager.create(n); State.modal = null; VMManager.start(); } }, 'Create & Start'));
+    modal.appendChild(act);
     overlay.appendChild(modal);
     div.appendChild(overlay);
   }
@@ -713,39 +661,42 @@ function renderProjectList() {
 
 function renderBoot() {
   var div = el('div', { className: 'boot' });
-  div.appendChild(el('div', { className: 'boot-logo' }, 'SamWebOS'));
+  div.appendChild(el('div', { className: 'boot-logo' }, '\uD83D\uDC27 SamWebOS'));
   div.appendChild(el('div', { className: 'boot-sub' }, State.bootStep || 'Initializing...'));
-  var progWrap = el('div', { className: 'boot-progress' });
-  var bar = el('div', { className: 'boot-bar', style: 'width:' + State.bootProgress + '%' });
-  progWrap.appendChild(bar);
-  div.appendChild(progWrap);
-  div.appendChild(el('div', { className: 'boot-step' }, State.bootProgress + '% — ' + (State.bootStep || '')));
+  var pw = el('div', { className: 'boot-progress' });
+  pw.appendChild(el('div', { className: 'boot-bar', style: 'width:' + State.bootProgress + '%' }));
+  div.appendChild(pw);
+  div.appendChild(el('div', { className: 'boot-step' }, State.bootProgress + '% \u2014 ' + (State.bootStep || '')));
   return div;
 }
 
 function renderIDE() {
-  var root = el('div', { id: 'app', style: 'display:flex;flex-direction:column;height:100vh' });
+  var root = el('div', { id: 'app', style: 'display:flex;flex-direction:column;height:100%' });
   root.appendChild(renderTopBar());
   var body = el('div', { className: 'body' });
-  body.appendChild(renderSidebar());
+  // Sidebar overlay for mobile
+  if (isMobile()) {
+    var overlay = el('div', { className: 'sidebar-overlay' + (State.sidebarOpen ? '' : ' hidden'), onclick: function() { State.sidebarOpen = false; scheduleRender(); } });
+    body.appendChild(overlay);
+  }
+  var sb = renderSidebar();
+  if (isMobile()) { sb.className = 'sidebar' + (State.sidebarOpen ? '' : ' hidden-mobile'); }
+  body.appendChild(sb);
   var main = el('div', { className: 'main' });
   var content = el('div', { className: 'content' });
-  // Panel tabs
   var tabs = el('div', { className: 'tabs' });
   var panels = [
-    { id: 'editor', label: '📝 Editor' },
-    { id: 'browser', label: '🌐 Browser' },
-    { id: 'snapshots', label: '📸 Snapshots' },
-    { id: 'network', label: '🔌 Network' },
-    { id: 'console', label: '🔧 Console' },
-    { id: 'resource', label: '📊 Resource' }
+    { id: 'editor', label: '\uD83D\uDCDD Editor' },
+    { id: 'browser', label: '\uD83C\uDF10 Browser' },
+    { id: 'snapshots', label: '\uD83D\uDCF8 Snapshots' },
+    { id: 'network', label: '\uD83D\uDD0C Network' },
+    { id: 'console', label: '\uD83D\uDD27 Console' },
+    { id: 'resource', label: '\uD83D\uDCCA Resource' }
   ];
   panels.forEach(function(p) {
-    var tab = el('div', { className: 'tab' + (State.activePanel === p.id ? ' active' : ''), onclick: function() { State.activePanel = p.id; scheduleRender(); } }, p.label);
-    tabs.appendChild(tab);
+    tabs.appendChild(el('div', { className: 'tab' + (State.activePanel === p.id ? ' active' : ''), onclick: function() { State.activePanel = p.id; scheduleRender(); } }, p.label));
   });
   content.appendChild(tabs);
-  // Panel content
   if (State.activePanel === 'editor') content.appendChild(renderEditor());
   else if (State.activePanel === 'browser') content.appendChild(renderBrowserPanel());
   else if (State.activePanel === 'snapshots') content.appendChild(renderSnapshotPanel());
@@ -757,58 +708,58 @@ function renderIDE() {
   body.appendChild(main);
   root.appendChild(body);
   root.appendChild(renderStatusBar());
+  // Mobile bottom nav
+  if (isMobile()) root.appendChild(renderMobileNav());
+  // Snapshot modal
+  if (State.modal === 'snapshot') root.appendChild(renderSnapshotModal());
   return root;
+}
+
+function renderSnapshotModal() {
+  var overlay = el('div', { className: 'modal-overlay', onclick: function(e) { if (e.target === overlay) { State.modal = null; scheduleRender(); } } });
+  var modal = el('div', { className: 'modal' });
+  modal.appendChild(el('h2', {}, 'Save Snapshot'));
+  var fld = el('div', { className: 'modal-field' });
+  fld.appendChild(el('label', {}, 'Label'));
+  var inp = el('input', { type: 'text', placeholder: 'My checkpoint', style: 'width:100%' });
+  fld.appendChild(inp);
+  modal.appendChild(fld);
+  var act = el('div', { className: 'modal-actions' });
+  act.appendChild(el('button', { onclick: function() { State.modal = null; scheduleRender(); } }, 'Cancel'));
+  act.appendChild(el('button', { className: 'active', onclick: function() { VMManager.saveSnapshot(inp.value || ''); State.modal = null; scheduleRender(); } }, 'Save'));
+  modal.appendChild(act);
+  overlay.appendChild(modal);
+  return overlay;
 }
 
 function renderTopBar() {
   var bar = el('div', { className: 'topbar' });
-  bar.appendChild(el('div', { className: 'title' }, '🐧 ' + (State.activeProject ? State.activeProject.name : 'SamWebOS')));
-  var stateClass = State.vmState === 'running' ? 'vm-running' : State.vmState === 'paused' ? 'vm-paused' : 'vm-stopped';
-  bar.appendChild(el('div', { className: 'vm-state ' + stateClass }, State.vmState.toUpperCase()));
-  if (State.vmState === 'running') {
-    bar.appendChild(el('button', { onclick: function() { VMManager.pause(); } }, '⏸ Pause'));
-  } else if (State.vmState === 'paused') {
-    bar.appendChild(el('button', { onclick: function() { VMManager.resume(); } }, '▶ Resume'));
+  if (isMobile()) {
+    bar.appendChild(el('button', { className: 'icon-btn menu-btn', onclick: function() { State.sidebarOpen = !State.sidebarOpen; scheduleRender(); } }, '\u2630'));
   }
-  bar.appendChild(el('button', { onclick: function() { State.modal = 'snapshot'; scheduleRender(); } }, '📸 Snapshot'));
-  bar.appendChild(el('button', { onclick: function() { Exporter.exportProject(); } }, '📦 Export'));
-  bar.appendChild(el('button', { onclick: function() { VMManager.destroy(); } }, '⏻ Shutdown'));
-  if (State.modal === 'snapshot') {
-    var overlay = el('div', { className: 'modal-overlay', onclick: function(e) { if (e.target === overlay) { State.modal = null; scheduleRender(); } } });
-    var modal = el('div', { className: 'modal' });
-    modal.appendChild(el('h2', {}, 'Save Snapshot'));
-    var fld = el('div', { className: 'modal-field' });
-    fld.appendChild(el('label', {}, 'Label'));
-    var inp = el('input', { type: 'text', placeholder: 'My checkpoint', style: 'width:100%' });
-    fld.appendChild(inp);
-    modal.appendChild(fld);
-    var act = el('div', { className: 'modal-actions' });
-    act.appendChild(el('button', { onclick: function() { State.modal = null; scheduleRender(); } }, 'Cancel'));
-    act.appendChild(el('button', { className: 'active', onclick: function() { VMManager.saveSnapshot(inp.value || ''); State.modal = null; scheduleRender(); } }, 'Save'));
-    modal.appendChild(act);
-    overlay.appendChild(modal);
-    bar.appendChild(overlay);
-  }
+  bar.appendChild(el('div', { className: 'title' }, '\uD83D\uDC27 ' + (State.activeProject ? State.activeProject.name : 'SamWebOS')));
+  var sc = State.vmState === 'running' ? 'vm-running' : State.vmState === 'paused' ? 'vm-paused' : 'vm-stopped';
+  bar.appendChild(el('div', { className: 'vm-state ' + sc }, State.vmState.toUpperCase()));
+  if (State.vmState === 'running') bar.appendChild(el('button', { className: 'icon-btn', onclick: function() { VMManager.pause(); } }, '\u23F8'));
+  else if (State.vmState === 'paused') bar.appendChild(el('button', { className: 'icon-btn', onclick: function() { VMManager.resume(); } }, '\u25B6'));
+  bar.appendChild(el('button', { className: 'desktop-only', onclick: function() { State.modal = 'snapshot'; scheduleRender(); } }, '\uD83D\uDCF8 Snapshot'));
+  bar.appendChild(el('button', { className: 'desktop-only', onclick: function() { Exporter.exportProject(); } }, '\uD83D\uDCE6 Export'));
+  bar.appendChild(el('button', { onclick: function() { VMManager.destroy(); } }, '\u23FB'));
   return bar;
 }
 
 function renderSidebar() {
   var sb = el('div', { className: 'sidebar' });
   var header = el('div', { className: 'sidebar-header' });
-  header.appendChild(el('span', {}, '📁 /workspace'));
-  var newFileBtn = el('button', { style: 'font-size:10px;padding:2px 6px', onclick: function() {
-    var name = prompt('File name:', 'newfile.txt');
-    if (name) { AlpineFS.write('/workspace/' + name, ''); scheduleRender(); }
-  } }, '＋');
-  header.appendChild(newFileBtn);
+  header.appendChild(el('span', {}, '\uD83D\uDCC1 /workspace'));
+  header.appendChild(el('button', { style: 'font-size:11px;padding:3px 8px', onclick: function() { var n = prompt('File name:', 'newfile.txt'); if (n) { AlpineFS.write('/workspace/' + n, ''); scheduleRender(); } } }, '\uFF0B'));
   sb.appendChild(header);
   var tree = el('div', { className: 'file-tree' });
-  var files = AlpineFS.list('/workspace');
-  files.forEach(function(path) {
+  AlpineFS.list('/workspace').forEach(function(path) {
     var name = path.split('/').pop();
     var isDir = AlpineFS.isDir(path);
-    var item = el('div', { className: 'file-item' + (State.activeFile === path ? ' active' : ''), onclick: function() { if (!isDir) { State.activeFile = path; if (State.openFiles.indexOf(path) === -1) State.openFiles.push(path); scheduleRender(); } } });
-    item.appendChild(el('span', { className: 'icon' }, isDir ? '📁' : '📄'));
+    var item = el('div', { className: 'file-item' + (State.activeFile === path ? ' active' : ''), onclick: function() { if (!isDir) { State.activeFile = path; if (State.openFiles.indexOf(path) === -1) State.openFiles.push(path); if (isMobile()) State.sidebarOpen = false; scheduleRender(); } } });
+    item.appendChild(el('span', { className: 'icon' }, isDir ? '\uD83D\uDCC1' : '\uD83D\uDCC4'));
     item.appendChild(el('span', {}, name));
     tree.appendChild(item);
   });
@@ -818,32 +769,28 @@ function renderSidebar() {
 
 function renderEditor() {
   var wrap = el('div', { className: 'editor-area' });
-  // Editor tabs
   var tabsDiv = el('div', { className: 'editor-tabs' });
   State.openFiles.forEach(function(path) {
     var name = path.split('/').pop();
     var tab = el('div', { className: 'editor-tab' + (State.activeFile === path ? ' active' : '') });
     tab.appendChild(el('span', { onclick: function() { State.activeFile = path; scheduleRender(); } }, name));
-    tab.appendChild(el('span', { style: 'margin-left:6px;cursor:pointer;color:var(--text2)', onclick: function(e) { e.stopPropagation(); State.openFiles = State.openFiles.filter(function(f) { return f !== path; }); if (State.activeFile === path) State.activeFile = State.openFiles[0] || null; scheduleRender(); } }, '×'));
+    tab.appendChild(el('span', { style: 'margin-left:6px;cursor:pointer;opacity:.5', onclick: function(e) { e.stopPropagation(); State.openFiles = State.openFiles.filter(function(f) { return f !== path; }); if (State.activeFile === path) State.activeFile = State.openFiles[0] || null; scheduleRender(); } }, '\u00D7'));
     tabsDiv.appendChild(tab);
   });
   wrap.appendChild(tabsDiv);
-  // Editor content
   if (State.activeFile) {
     var file = AlpineFS.read(State.activeFile);
     var content = file ? file.content : '';
-    var textarea = el('textarea', { className: 'editor-content', style: 'width:100%;height:100%;resize:none;border:none;background:var(--bg);color:var(--text);font-family:var(--mono);font-size:13px;line-height:1.6;padding:12px;white-space:pre;tab-size:2;outline:none' });
-    textarea.value = content;
+    var ta = el('textarea', { className: 'editor-content', spellcheck: 'false' });
+    ta.value = content;
     var saveTimer = null;
-    textarea.addEventListener('input', function() {
-      AlpineFS.write(State.activeFile, textarea.value);
+    ta.addEventListener('input', function() {
+      AlpineFS.write(State.activeFile, ta.value);
       if (saveTimer) clearTimeout(saveTimer);
-      saveTimer = setTimeout(function() { State.terminalHistory.push('💾 Saved: ' + State.activeFile); scheduleRender(); }, 1000);
+      saveTimer = setTimeout(function() { State.terminalHistory.push('\uD83D\uDCBE Saved: ' + State.activeFile); scheduleRender(); }, 1000);
     });
-    textarea.addEventListener('keydown', function(e) {
-      if (e.key === 'Tab') { e.preventDefault(); var s = textarea.selectionStart; textarea.value = textarea.value.substring(0, s) + '  ' + textarea.value.substring(textarea.selectionEnd); textarea.selectionStart = textarea.selectionEnd = s + 2; }
-    });
-    wrap.appendChild(textarea);
+    ta.addEventListener('keydown', function(e) { if (e.key === 'Tab') { e.preventDefault(); var s = ta.selectionStart; ta.value = ta.value.substring(0, s) + '  ' + ta.value.substring(ta.selectionEnd); ta.selectionStart = ta.selectionEnd = s + 2; } });
+    wrap.appendChild(ta);
   } else {
     wrap.appendChild(el('div', { className: 'browser-empty' }, 'No file open. Click a file in the sidebar.'));
   }
@@ -851,125 +798,90 @@ function renderEditor() {
 }
 
 function renderTerminal() {
-  var wrap = el('div', { className: 'terminal' });
+  var wrap = el('div', { className: 'terminal' + (State.terminalCollapsed ? ' collapsed' : '') });
   var header = el('div', { className: 'terminal-header' });
-  header.appendChild(el('span', {}, '🖥 Terminal'));
-  header.appendChild(el('button', { style: 'font-size:10px', onclick: function() { State.terminalHistory = []; scheduleRender(); } }, 'Clear'));
+  header.appendChild(el('span', { style: 'cursor:pointer', onclick: function() { State.terminalCollapsed = !State.terminalCollapsed; scheduleRender(); } }, '\uD83D\uDDA5\uFE0F Terminal'));
+  header.appendChild(el('button', { style: 'font-size:10px;margin-left:auto', onclick: function() { State.terminalHistory = []; scheduleRender(); } }, 'Clear'));
   wrap.appendChild(header);
-  var body = el('div', { className: 'terminal-body' });
-  State.terminalHistory.forEach(function(line) {
-    body.appendChild(el('div', {}, line));
-  });
-  body.scrollTop = body.scrollHeight;
-  wrap.appendChild(body);
-  var inputLine = el('div', { className: 'terminal-input-line' });
-  inputLine.appendChild(el('span', { style: 'color:var(--green)' }, 'dev@samwebos:' + AlpineFS.cwd + '$'));
-  var input = el('input', { className: 'terminal-input', placeholder: 'type a command (try: help, ls, vbrowser /workspace/index.html)' });
-  input.addEventListener('keydown', function(e) {
-    if (e.key === 'Enter') {
-      var cmd = input.value.trim();
-      if (!cmd) return;
-      State.cmdHistory.push(cmd);
-      State.cmdHistoryIdx = State.cmdHistory.length;
-      State.terminalHistory.push('dev@samwebos:' + AlpineFS.cwd + '$ ' + cmd);
-      var output = Shell.exec(cmd);
-      if (output === null) { State.terminalHistory = []; }
-      else if (output) { State.terminalHistory.push(output); }
-      input.value = '';
-      scheduleRender();
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (State.cmdHistoryIdx > 0) { State.cmdHistoryIdx--; input.value = State.cmdHistory[State.cmdHistoryIdx] || ''; }
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (State.cmdHistoryIdx < State.cmdHistory.length - 1) { State.cmdHistoryIdx++; input.value = State.cmdHistory[State.cmdHistoryIdx] || ''; }
-      else { State.cmdHistoryIdx = State.cmdHistory.length; input.value = ''; }
-    }
-  });
-  inputLine.appendChild(input);
-  wrap.appendChild(inputLine);
+  if (!State.terminalCollapsed) {
+    var body = el('div', { className: 'terminal-body' });
+    State.terminalHistory.forEach(function(line) { body.appendChild(el('div', {}, line)); });
+    body.scrollTop = body.scrollHeight;
+    wrap.appendChild(body);
+    var inputLine = el('div', { className: 'terminal-input-line' });
+    inputLine.appendChild(el('span', { className: 'terminal-prompt' }, 'dev@samwebos:' + AlpineFS.cwd + '$'));
+    var input = el('input', { className: 'terminal-input', placeholder: 'type "help"...' });
+    input.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') {
+        var cmd = input.value.trim();
+        if (!cmd) return;
+        State.cmdHistory.push(cmd);
+        State.cmdHistoryIdx = State.cmdHistory.length;
+        State.terminalHistory.push('dev@samwebos:' + AlpineFS.cwd + '$ ' + cmd);
+        var output = Shell.exec(cmd);
+        if (output === null) { State.terminalHistory = []; }
+        else if (output) { State.terminalHistory.push(output); }
+        input.value = '';
+        scheduleRender();
+      } else if (e.key === 'ArrowUp') { e.preventDefault(); if (State.cmdHistoryIdx > 0) { State.cmdHistoryIdx--; input.value = State.cmdHistory[State.cmdHistoryIdx] || ''; } }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); if (State.cmdHistoryIdx < State.cmdHistory.length - 1) { State.cmdHistoryIdx++; input.value = State.cmdHistory[State.cmdHistoryIdx] || ''; } else { State.cmdHistoryIdx = State.cmdHistory.length; input.value = ''; } }
+    });
+    inputLine.appendChild(input);
+    wrap.appendChild(inputLine);
+  }
   return wrap;
 }
 
 function renderBrowserPanel() {
   var wrap = el('div', { className: 'browser-panel' });
-  // Toolbar
   var toolbar = el('div', { className: 'browser-toolbar' });
-  toolbar.appendChild(el('button', { onclick: function() { VirtualBrowser.goBack(); } }, '←'));
-  toolbar.appendChild(el('button', { onclick: function() { VirtualBrowser.goForward(); } }, '→'));
-  toolbar.appendChild(el('button', { onclick: function() { VirtualBrowser.reload(); } }, '⟳'));
-  var activeTab = State.browserTabs.find(function(t) { return t.id === State.activeBrowserTab; });
-  var urlInput = el('input', { type: 'text', value: activeTab ? activeTab.url : '', placeholder: 'Enter URL or file path...' });
-  urlInput.addEventListener('keydown', function(e) {
-    if (e.key === 'Enter' && urlInput.value.trim()) { VirtualBrowser.openUrl(urlInput.value.trim()); }
-  });
+  toolbar.appendChild(el('button', { className: 'icon-btn', onclick: function() { VirtualBrowser.goBack(); } }, '\u2190'));
+  toolbar.appendChild(el('button', { className: 'icon-btn', onclick: function() { VirtualBrowser.goForward(); } }, '\u2192'));
+  toolbar.appendChild(el('button', { className: 'icon-btn', onclick: function() { VirtualBrowser.reload(); } }, '\u21BB'));
+  var at = State.browserTabs.find(function(t) { return t.id === State.activeBrowserTab; });
+  var urlInput = el('input', { type: 'text', value: at ? at.url : '', placeholder: 'Enter URL...' });
+  urlInput.addEventListener('keydown', function(e) { if (e.key === 'Enter' && urlInput.value.trim()) VirtualBrowser.openUrl(urlInput.value.trim()); });
   toolbar.appendChild(urlInput);
-  toolbar.appendChild(el('button', { onclick: function() { if (activeTab) VirtualBrowser.openUrl(activeTab.url); } }, 'Go'));
-  toolbar.appendChild(el('button', { onclick: function() { State.browserDevToolsOpen = !State.browserDevToolsOpen; scheduleRender(); } }, State.browserDevToolsOpen ? 'Hide DevTools' : '🔧 DevTools'));
+  toolbar.appendChild(el('button', { className: 'icon-btn', onclick: function() { State.browserDevToolsOpen = !State.browserDevToolsOpen; scheduleRender(); } }, State.browserDevToolsOpen ? '\u2715' : '\uD83D\uDD27'));
   wrap.appendChild(toolbar);
-  // Browser tabs
   if (State.browserTabs.length > 0) {
-    var tabsDiv = el('div', { className: 'browser-tabs' });
+    var td = el('div', { className: 'browser-tabs' });
     State.browserTabs.forEach(function(t) {
       var tab = el('div', { className: 'browser-tab' + (State.activeBrowserTab === t.id ? ' active' : ''), onclick: function() { State.activeBrowserTab = t.id; scheduleRender(); } });
-      tab.appendChild(el('span', {}, (t.isLoading ? '⏳ ' : '') + t.title));
-      tab.appendChild(el('span', { style: 'margin-left:6px;cursor:pointer', onclick: function(e) { e.stopPropagation(); VirtualBrowser.closeTab(t.id); } }, '×'));
-      tabsDiv.appendChild(tab);
+      tab.appendChild(el('span', {}, (t.isLoading ? '\u23F3 ' : '') + t.title));
+      tab.appendChild(el('span', { className: 'close', onclick: function(e) { e.stopPropagation(); VirtualBrowser.closeTab(t.id); } }, '\u00D7'));
+      td.appendChild(tab);
     });
-    wrap.appendChild(tabsDiv);
+    wrap.appendChild(td);
   }
-  // Canvas
-  var canvasWrap = el('div', { className: 'browser-canvas-wrap' });
+  var cw = el('div', { className: 'browser-canvas-wrap' });
   if (State.browserTabs.length === 0) {
-    canvasWrap.appendChild(el('div', { className: 'browser-empty' }, 'No tabs open. Run "vbrowser /workspace/index.html" in terminal.'));
+    cw.appendChild(el('div', { className: 'browser-empty' }, 'No tabs open. Run "vbrowser /workspace/index.html" in terminal.'));
   } else {
     var canvas = el('canvas', { id: 'browserCanvas', className: 'browser-canvas', width: '1280', height: '720' });
-    canvas.addEventListener('click', function(e) {
-      var rect = canvas.getBoundingClientRect();
-      var x = Math.round((e.clientX - rect.left) * (1280 / rect.width));
-      var y = Math.round((e.clientY - rect.top) * (720 / rect.height));
-      State.browserConsole.push({ level: 'log', message: 'click at (' + x + ', ' + y + ')', source: 'input', line: 0, timestamp: Date.now() });
-      scheduleRender();
-    });
-    canvasWrap.appendChild(canvas);
+    canvas.addEventListener('click', function(e) { var r = canvas.getBoundingClientRect(); var x = Math.round((e.clientX - r.left) * (1280 / r.width)); var y = Math.round((e.clientY - r.top) * (720 / r.height)); State.browserConsole.push({ level: 'log', message: 'click at (' + x + ', ' + y + ')', source: 'input', line: 0, timestamp: Date.now() }); scheduleRender(); });
+    cw.appendChild(canvas);
   }
-  wrap.appendChild(canvasWrap);
-  // DevTools
+  wrap.appendChild(cw);
   if (State.browserDevToolsOpen) {
     var dt = el('div', { className: 'devtools' });
-    var dtTabs = el('div', { className: 'devtools-tabs' });
-    ['Console', 'Network'].forEach(function(name) {
-      var id = name.toLowerCase();
-      dtTabs.appendChild(el('div', { className: 'devtools-tab' + (State.browserDevToolsTab === id ? ' active' : ''), onclick: function() { State.browserDevToolsTab = id; scheduleRender(); } }, name));
-    });
-    dt.appendChild(dtTabs);
-    var dtContent = el('div', { className: 'devtools-content' });
+    var dtt = el('div', { className: 'devtools-tabs' });
+    ['Console', 'Network'].forEach(function(n) { var id = n.toLowerCase(); dtt.appendChild(el('div', { className: 'devtools-tab' + (State.browserDevToolsTab === id ? ' active' : ''), onclick: function() { State.browserDevToolsTab = id; scheduleRender(); } }, n)); });
+    dt.appendChild(dtt);
+    var dc = el('div', { className: 'devtools-content' });
     if (State.browserDevToolsTab === 'console') {
-      if (State.browserConsole.length === 0) {
-        dtContent.appendChild(el('div', { className: 'muted' }, 'No console messages.'));
-      } else {
-        State.browserConsole.forEach(function(entry) {
-          dtContent.appendChild(el('div', { className: 'console-entry console-' + entry.level }, entry.message));
-        });
-      }
-      // Eval input
-      var evalDiv = el('div', { style: 'display:flex;gap:4px;padding:4px 0' });
-      var evalInput = el('input', { type: 'text', placeholder: 'Evaluate JS...', style: 'flex:1;font-family:var(--mono);font-size:11px' });
-      evalInput.addEventListener('keydown', function(e) { if (e.key === 'Enter' && evalInput.value.trim()) { VirtualBrowser.evalJS(evalInput.value.trim()); evalInput.value = ''; } });
-      evalDiv.appendChild(evalInput);
-      dtContent.appendChild(evalDiv);
-    } else if (State.browserDevToolsTab === 'network') {
-      if (State.browserNetwork.length === 0) {
-        dtContent.appendChild(el('div', { className: 'muted' }, 'No network requests.'));
-      } else {
-        State.browserNetwork.forEach(function(entry) {
-          var row = el('div', { className: 'net-log-entry' });
-          row.appendChild(el('span', { className: entry.status < 400 ? 'net-allowed' : 'net-denied' }, entry.status + ' ' + entry.method + ' ' + entry.url));
-          dtContent.appendChild(row);
-        });
-      }
+      if (State.browserConsole.length === 0) dc.appendChild(el('div', { className: 'muted' }, 'No console messages.'));
+      else State.browserConsole.forEach(function(en) { dc.appendChild(el('div', { className: 'console-entry console-' + en.level }, en.message)); });
+      var ed = el('div', { style: 'display:flex;gap:4px;padding:4px 0' });
+      var ei = el('input', { type: 'text', placeholder: 'Evaluate JS...', style: 'flex:1;font-family:var(--mono);font-size:11px' });
+      ei.addEventListener('keydown', function(e) { if (e.key === 'Enter' && ei.value.trim()) { VirtualBrowser.evalJS(ei.value.trim()); ei.value = ''; } });
+      ed.appendChild(ei);
+      dc.appendChild(ed);
+    } else {
+      if (State.browserNetwork.length === 0) dc.appendChild(el('div', { className: 'muted' }, 'No network requests.'));
+      else State.browserNetwork.forEach(function(en) { dc.appendChild(el('div', { className: 'net-log-entry' }, el('span', { className: en.status < 400 ? 'net-allowed' : 'net-denied' }, en.status + ' ' + en.method + ' ' + en.url))); });
     }
-    dt.appendChild(dtContent);
+    dt.appendChild(dc);
     wrap.appendChild(dt);
   }
   return wrap;
@@ -977,118 +889,77 @@ function renderBrowserPanel() {
 
 function renderSnapshotPanel() {
   var wrap = el('div', { className: 'editor-area' });
-  wrap.appendChild(el('div', { className: 'p8', style: 'display:flex;justify-content:space-between;align-items:center' }, 'Snapshots'));
+  var h = el('div', { className: 'p12' });
+  h.appendChild(el('div', { className: 'fw6 mb8', style: 'font-size:15px' }, 'Snapshots'));
+  wrap.appendChild(h);
   var list = el('div', { className: 'scroll-y', style: 'flex:1' });
-  if (State.snapshots.length === 0) {
-    list.appendChild(el('div', { className: 'browser-empty' }, 'No snapshots yet. Click 📸 Snapshot in the top bar.'));
-  } else {
-    State.snapshots.forEach(function(s) {
-      var item = el('div', { className: 'snapshot-item' });
-      var info = el('div', {});
-      info.appendChild(el('div', {}, s.label));
-      info.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, new Date(s.createdAt).toLocaleString() + (s.tabs && s.tabs.length ? ' · ' + s.tabs.length + ' tabs' : '')));
-      item.appendChild(info);
-      item.appendChild(el('button', { onclick: function() { VMManager.restoreSnapshot(s.id); } }, 'Restore'));
-      list.appendChild(item);
-    });
-  }
+  if (State.snapshots.length === 0) list.appendChild(el('div', { className: 'browser-empty' }, 'No snapshots yet. Click \uD83D\uDCF8 Snapshot in the top bar.'));
+  else State.snapshots.forEach(function(s) {
+    var item = el('div', { className: 'snapshot-item' });
+    var info = el('div', {});
+    info.appendChild(el('div', { className: 'fw6' }, s.label));
+    info.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, new Date(s.createdAt).toLocaleString() + (s.tabs && s.tabs.length ? ' \u00B7 ' + s.tabs.length + ' tabs' : '')));
+    item.appendChild(info);
+    item.appendChild(el('button', { onclick: function() { VMManager.restoreSnapshot(s.id); } }, 'Restore'));
+    list.appendChild(item);
+  });
   wrap.appendChild(list);
   return wrap;
 }
 
 function renderNetworkPanel() {
   var wrap = el('div', { className: 'editor-area' });
-  var header = el('div', { className: 'p8' });
-  header.appendChild(el('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px' },
-    el('div', {}, 'Network Policy')));
-  var toggle = el('button', { className: State.networkPolicy.allowOutbound ? 'active' : '', onclick: function() { State.networkPolicy.allowOutbound = !State.networkPolicy.allowOutbound; scheduleRender(); } },
-    State.networkPolicy.allowOutbound ? 'Outbound: ON' : 'Outbound: OFF');
-  header.appendChild(toggle);
-  // Port forwards
-  header.appendChild(el('div', { className: 'mt4', style: 'font-size:11px' }, 'Port Forwards:'));
-  if (NetworkBridge.forwards.length === 0) {
-    header.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, '  None'));
-  } else {
-    NetworkBridge.forwards.forEach(function(f) {
-      header.appendChild(el('div', { className: 'mono', style: 'font-size:11px' }, '  :' + f.guestPort + ' → ' + f.localUrl));
-    });
-  }
-  wrap.appendChild(header);
-  // Logs
-  var logsDiv = el('div', { className: 'scroll-y', style: 'flex:1;padding:8px' });
-  logsDiv.appendChild(el('div', { className: 'mb8', style: 'font-size:11px' }, 'Audit Log:'));
-  if (State.networkLogs.length === 0) {
-    logsDiv.appendChild(el('div', { className: 'muted' }, 'No network activity.'));
-  } else {
-    State.networkLogs.forEach(function(log) {
-      var row = el('div', { className: 'net-log-entry' });
-      row.appendChild(el('span', { className: log.action === 'allowed' ? 'net-allowed' : 'net-denied' },
-        '[' + log.action.toUpperCase() + '] ' + log.direction + ' → ' + log.destination + (log.reason ? ' (' + log.reason + ')' : '')));
-      logsDiv.appendChild(row);
-    });
-  }
-  wrap.appendChild(logsDiv);
+  var h = el('div', { className: 'p12' });
+  h.appendChild(el('div', { className: 'fw6 mb8', style: 'font-size:15px' }, 'Network Policy'));
+  h.appendChild(el('button', { className: State.networkPolicy.allowOutbound ? 'active' : '', onclick: function() { State.networkPolicy.allowOutbound = !State.networkPolicy.allowOutbound; scheduleRender(); } }, State.networkPolicy.allowOutbound ? 'Outbound: ON' : 'Outbound: OFF'));
+  h.appendChild(el('div', { className: 'mt8', style: 'font-size:12px', className: 'fw6' }, 'Port Forwards:'));
+  if (NetworkBridge.forwards.length === 0) h.appendChild(el('div', { className: 'muted', style: 'font-size:12px' }, '  None'));
+  else NetworkBridge.forwards.forEach(function(f) { h.appendChild(el('div', { className: 'mono', style: 'font-size:11px' }, '  :' + f.guestPort + ' \u2192 ' + f.localUrl)); });
+  wrap.appendChild(h);
+  var ld = el('div', { className: 'scroll-y p12', style: 'flex:1' });
+  ld.appendChild(el('div', { className: 'fw6 mb8', style: 'font-size:12px' }, 'Audit Log:'));
+  if (State.networkLogs.length === 0) ld.appendChild(el('div', { className: 'muted' }, 'No network activity.'));
+  else State.networkLogs.forEach(function(l) { ld.appendChild(el('div', { className: 'net-log-entry' }, el('span', { className: l.action === 'allowed' ? 'net-allowed' : 'net-denied' }, '[' + l.action.toUpperCase() + '] ' + l.direction + ' \u2192 ' + l.destination + (l.reason ? ' (' + l.reason + ')' : '')))); });
+  wrap.appendChild(ld);
   return wrap;
 }
 
 function renderConsolePanel() {
   var wrap = el('div', { className: 'editor-area' });
-  var header = el('div', { className: 'p8', style: 'display:flex;justify-content:space-between;align-items:center' });
-  header.appendChild(el('div', {}, 'Browser Console'));
-  header.appendChild(el('button', { onclick: function() { State.browserConsole = []; scheduleRender(); } }, 'Clear'));
-  wrap.appendChild(header);
-  var body = el('div', { className: 'scroll-y', style: 'flex:1;padding:8px' });
-  if (State.browserConsole.length === 0) {
-    body.appendChild(el('div', { className: 'muted' }, 'No console output. Open a page in the browser to see messages.'));
-  } else {
-    State.browserConsole.forEach(function(entry) {
-      body.appendChild(el('div', { className: 'console-entry console-' + entry.level }, entry.message));
-    });
-  }
+  var h = el('div', { className: 'p12', style: 'display:flex;justify-content:space-between;align-items:center' });
+  h.appendChild(el('div', { className: 'fw6', style: 'font-size:15px' }, 'Browser Console'));
+  h.appendChild(el('button', { onclick: function() { State.browserConsole = []; scheduleRender(); } }, 'Clear'));
+  wrap.appendChild(h);
+  var b = el('div', { className: 'scroll-y p12', style: 'flex:1' });
+  if (State.browserConsole.length === 0) b.appendChild(el('div', { className: 'muted' }, 'No console output. Open a page in the browser to see messages.'));
+  else State.browserConsole.forEach(function(en) { b.appendChild(el('div', { className: 'console-entry console-' + en.level }, en.message)); });
+  wrap.appendChild(b);
   return wrap;
 }
 
 function renderResourcePanel() {
   var wrap = el('div', { className: 'editor-area' });
-  var body = el('div', { className: 'p8 scroll-y', style: 'flex:1' });
-  body.appendChild(el('h3', { className: 'mb8' }, 'System Resources'));
-  // CPU
-  body.appendChild(el('div', { className: 'mb8' }, 'CPU Usage'));
-  var cpuBar = el('div', { className: 'resource-bar' });
-  cpuBar.appendChild(el('div', { className: 'resource-fill', style: 'width:' + (State.resource.cpu * 100) + '%;background:var(--green)' }));
-  body.appendChild(cpuBar);
-  body.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, Math.round(State.resource.cpu * 100) + '%'));
-  // Memory
-  body.appendChild(el('div', { className: 'mb8 mt4' }, 'Memory'));
-  var memBar = el('div', { className: 'resource-bar' });
-  var memPct = State.resource.mem / 512 * 100;
-  memBar.appendChild(el('div', { className: 'resource-fill', style: 'width:' + memPct + '%;background:var(--blue)' }));
-  body.appendChild(memBar);
-  body.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, State.resource.mem + ' MB / 512 MB'));
-  // Disk
-  body.appendChild(el('div', { className: 'mb8 mt4' }, 'Disk'));
-  var diskBar = el('div', { className: 'resource-bar' });
-  var diskPct = State.resource.disk / 2048 * 100;
-  diskBar.appendChild(el('div', { className: 'resource-fill', style: 'width:' + diskPct + '%;background:var(--yellow)' }));
-  body.appendChild(diskBar);
-  body.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, State.resource.disk + ' MB / 2048 MB'));
-  // Uptime
-  body.appendChild(el('div', { className: 'mt4' }, 'Uptime: ' + Math.floor(State.resource.uptime / 60) + 'm ' + (State.resource.uptime % 60) + 's'));
-  // System info
-  body.appendChild(el('h3', { className: 'mb8 mt4' }, 'System Info'));
-  var info = [
-    'OS: Alpine Linux 3.20',
-    'Arch: x86_64',
-    'Kernel: 6.6.0',
-    'libc: musl',
-    'Go: 1.22.0',
-    'Python: 3.12.1',
-    'GCC: 13.2.0',
-    'Browser Engine: WPE-WebKit (native)',
-    'VM: JSQEMU (WASM)'
-  ];
-  info.forEach(function(line) { body.appendChild(el('div', { className: 'mono', style: 'font-size:11px' }, line)); });
-  wrap.appendChild(body);
+  var b = el('div', { className: 'p12 scroll-y', style: 'flex:1' });
+  b.appendChild(el('h3', { className: 'mb8', style: 'font-size:15px' }, 'System Resources'));
+  b.appendChild(el('div', { className: 'mb8' }, 'CPU Usage'));
+  var cb = el('div', { className: 'resource-bar' });
+  cb.appendChild(el('div', { className: 'resource-fill', style: 'width:' + (State.resource.cpu * 100) + '%;background:var(--green)' }));
+  b.appendChild(cb);
+  b.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, Math.round(State.resource.cpu * 100) + '%'));
+  b.appendChild(el('div', { className: 'mb8 mt8' }, 'Memory'));
+  var mb = el('div', { className: 'resource-bar' });
+  mb.appendChild(el('div', { className: 'resource-fill', style: 'width:' + (State.resource.mem / 512 * 100) + '%;background:var(--blue)' }));
+  b.appendChild(mb);
+  b.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, State.resource.mem + ' MB / 512 MB'));
+  b.appendChild(el('div', { className: 'mb8 mt8' }, 'Disk'));
+  var db = el('div', { className: 'resource-bar' });
+  db.appendChild(el('div', { className: 'resource-fill', style: 'width:' + (State.resource.disk / 2048 * 100) + '%;background:var(--yellow)' }));
+  b.appendChild(db);
+  b.appendChild(el('div', { className: 'muted', style: 'font-size:11px' }, State.resource.disk + ' MB / 2048 MB'));
+  b.appendChild(el('div', { className: 'mt8' }, 'Uptime: ' + Math.floor(State.resource.uptime / 60) + 'm ' + (State.resource.uptime % 60) + 's'));
+  b.appendChild(el('h3', { className: 'mb8 mt8', style: 'font-size:15px' }, 'System Info'));
+  ['OS: Alpine Linux 3.20', 'Arch: x86_64', 'Kernel: 6.6.0', 'libc: musl', 'Go: 1.22.0', 'Python: 3.12.1', 'GCC: 13.2.0', 'Browser Engine: WPE-WebKit (native)', 'VM: JSQEMU (WASM)'].forEach(function(l) { b.appendChild(el('div', { className: 'mono', style: 'font-size:11px' }, l)); });
+  wrap.appendChild(b);
   return wrap;
 }
 
@@ -1096,19 +967,42 @@ function renderStatusBar() {
   var bar = el('div', { className: 'statusbar' });
   bar.appendChild(el('div', { className: 'item' }, 'CPU: ' + Math.round(State.resource.cpu * 100) + '%'));
   bar.appendChild(el('div', { className: 'item' }, 'MEM: ' + State.resource.mem + 'MB'));
-  bar.appendChild(el('div', { className: 'item' }, 'UP: ' + Math.floor(State.resource.uptime / 60) + 'm'));
+  bar.appendChild(el('div', { className: 'item opt' }, 'UP: ' + Math.floor(State.resource.uptime / 60) + 'm'));
   bar.appendChild(el('div', { className: 'item' }, 'NET: ' + (State.networkPolicy.allowOutbound ? 'ON' : 'OFF')));
-  bar.appendChild(el('div', { className: 'item' }, 'PORTS: ' + NetworkBridge.forwards.length));
-  bar.appendChild(el('div', { className: 'item' }, 'TABS: ' + State.browserTabs.length));
-  bar.appendChild(el('div', { className: 'item' }, 'SNAPS: ' + State.snapshots.length));
-  bar.appendChild(el('div', { className: 'item', style: 'margin-left:auto' }, State.config.fullOsBrowser ? '🌐 Native Browser' : '🔗 Bridge Mode'));
+  bar.appendChild(el('div', { className: 'item opt' }, 'PORTS: ' + NetworkBridge.forwards.length));
+  bar.appendChild(el('div', { className: 'item opt' }, 'TABS: ' + State.browserTabs.length));
+  bar.appendChild(el('div', { className: 'item opt' }, 'SNAPS: ' + State.snapshots.length));
+  bar.appendChild(el('div', { className: 'item', style: 'margin-left:auto' }, State.config.fullOsBrowser ? '\uD83C\uDF10 Native' : '\uD83D\uDD17 Bridge'));
   return bar;
 }
 
-// ── Event subscriptions ──
-['vm:state-change', 'vm:resource', 'browser:tab-opened', 'browser:tab-closed', 'browser:tab-updated', 'browser:console', 'browser:network', 'snapshot:saved', 'snapshot:restored', 'net:log', 'net:policy-change', 'fs:file-changed'].forEach(function(t) {
-  EventBus.on(t, scheduleRender);
-});
+function renderMobileNav() {
+  var nav = el('div', { className: 'mobile-nav' });
+  var items = [
+    { id: 'editor', icon: '\uD83D\uDCDD', label: 'Editor' },
+    { id: 'browser', icon: '\uD83C\uDF10', label: 'Browser' },
+    { id: 'terminal', icon: '\uD83D\uDDA5\uFE0F', label: 'Terminal' },
+    { id: 'snapshots', icon: '\uD83D\uDCF8', label: 'Snap' },
+    { id: 'resource', icon: '\uD83D\uDCCA', label: 'Info' }
+  ];
+  items.forEach(function(it) {
+    var item = el('div', { className: 'mobile-nav-item' + (State.activePanel === it.id ? ' active' : ''), onclick: function() {
+      if (it.id === 'terminal') { State.terminalCollapsed = !State.terminalCollapsed; }
+      else { State.activePanel = it.id; }
+      scheduleRender();
+    } });
+    item.appendChild(el('div', { className: 'mobile-nav-icon' }, it.icon));
+    item.appendChild(el('div', {}, it.label));
+    nav.appendChild(item);
+  });
+  return nav;
+}
+
+// ── Events ──
+['vm:state-change', 'vm:resource', 'browser:tab-opened', 'browser:tab-closed', 'browser:tab-updated', 'browser:console', 'browser:network', 'snapshot:saved', 'snapshot:restored', 'net:log', 'net:policy-change', 'fs:file-changed'].forEach(function(t) { EventBus.on(t, scheduleRender); });
+
+// ── Resize handler ──
+window.addEventListener('resize', function() { scheduleRender(); });
 
 // ── Start ──
 render();

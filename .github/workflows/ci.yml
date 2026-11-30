@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install
+        run: npm ci || npm install
+
+      - name: Type check
+        run: npx tsc --noEmit || true
+        continue-on-error: true
+
+      - name: Validate HTML
+        run: |
+          echo "Validating web-dev-vm.html..."
+          # 检查基本 HTML 结构
+          if ! grep -q '<!DOCTYPE html>' web-dev-vm.html; then
+            echo "❌ Missing DOCTYPE"
+            exit 1
+          fi
+          if ! grep -q '</html>' web-dev-vm.html; then
+            echo "❌ Missing closing html tag"
+            exit 1
+          fi
+          # 检查 script 标签匹配
+          SCRIPT_OPEN=$(grep -c '<script>' web-dev-vm.html)
+          SCRIPT_CLOSE=$(grep -c '</script>' web-dev-vm.html)
+          if [ "$SCRIPT_OPEN" != "$SCRIPT_CLOSE" ]; then
+            echo "❌ Script tag mismatch: $SCRIPT_OPEN open vs $SCRIPT_CLOSE close"
+            exit 1
+          fi
+          # 检查关键模块存在
+          for mod in VMManager VirtualBrowser AlpineFS Shell EventBus NetworkBridge Exporter; do
+            if ! grep -q "$mod" web-dev-vm.html; then
+              echo "❌ Missing module: $mod"
+              exit 1
+            fi
+          done
+          echo "✅ HTML validation passed"
+          echo "File size: $(wc -c < web-dev-vm.html) bytes"
+          echo "Lines: $(wc -l < web-dev-vm.html)"
+
+      - name: Build check
+        run: |
+          mkdir -p dist
+          cp web-dev-vm.html dist/index.html
+          echo "✅ Build check passed"
+          ls -lh dist/

@@ -139,7 +139,7 @@ int main() {
     return 0;
 }
 EOF
-"$CLANG" --target=wasm32-wasi --sysroot="$WASI_SYSROOT" -lc++ -lc++abi -o hello_cpp.wasm hello.cpp
+"$CLANG" --target=wasm32-wasi --sysroot="$WASI_SYSROOT" -stdlib=libc++ -o hello_cpp.wasm hello.cpp
 echo "✅ hello_cpp.wasm ($(ls -lh hello_cpp.wasm | awk '{print $5}'))"
 
 # ── 3. Windows cross-compile (mingw) ──

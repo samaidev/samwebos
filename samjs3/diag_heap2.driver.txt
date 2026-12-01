@@ -1,0 +1,27 @@
+// 诊断2: 打印每步堆内 slice 与 indices
+package main
+
+import "fmt"
+
+func main() {
+	pq := sort.MaxHeap{}
+	pq.Init(nil)
+	n0 := Item{dist: 0, node: 0}
+	n1 := Item{dist: 4, node: 1}
+	n2 := Item{dist: 1, node: 2}
+	pq.Push(n0)
+	fmt.Println("after push0:", pq.slice, "size", pq.heapSize)
+	pq.Push(n1)
+	fmt.Println("after push1:", pq.slice, "size", pq.heapSize)
+	pq.Push(n2)
+	fmt.Println("after push2:", pq.slice, "size", pq.heapSize)
+	c1 := pq.Pop().(Item)
+	fmt.Println("pop1", c1.node, c1.dist, "rest", pq.slice, "size", pq.heapSize)
+	n1.dist = 3
+	pq.Update(n1)
+	fmt.Println("after update:", pq.slice, "size", pq.heapSize)
+	c2 := pq.Pop().(Item)
+	fmt.Println("pop2", c2.node, c2.dist, "rest", pq.slice, "size", pq.heapSize)
+	c3 := pq.Pop().(Item)
+	fmt.Println("pop3", c3.node, c3.dist, "rest", pq.slice, "size", pq.heapSize)
+}

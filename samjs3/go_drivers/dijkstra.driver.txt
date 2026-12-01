@@ -1,0 +1,16 @@
+
+type Comparable interface {
+	More(b any) bool
+	Idx() int
+}
+
+func main() {
+	g := New(5)
+	g.AddWeightedEdge(0, 1, 4)
+	g.AddWeightedEdge(0, 2, 1)
+	g.AddWeightedEdge(2, 1, 2)
+	g.AddWeightedEdge(1, 3, 5)
+	g.AddWeightedEdge(2, 3, 8)
+	d, ok := g.Dijkstra(0, 3)
+	fmt.Println(d, ok)
+}

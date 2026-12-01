@@ -1,0 +1,24 @@
+// 诊断: 隔离验证 MaxHeap Push/Pop/Update 语义
+package main
+
+import "fmt"
+
+func main() {
+	pq := sort.MaxHeap{}
+	pq.Init(nil)
+	n0 := Item{dist: 0, node: 0}
+	n1 := Item{dist: 4, node: 1}
+	n2 := Item{dist: 1, node: 2}
+	pq.Push(n0)
+	pq.Push(n1)
+	pq.Push(n2)
+	fmt.Println("size", pq.Size())
+	c1 := pq.Pop().(Item)
+	fmt.Println("pop1", c1.node, c1.dist)
+	n1.dist = 3
+	pq.Update(n1)
+	c2 := pq.Pop().(Item)
+	fmt.Println("pop2", c2.node, c2.dist)
+	c3 := pq.Pop().(Item)
+	fmt.Println("pop3", c3.node, c3.dist)
+}

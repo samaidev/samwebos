@@ -1,0 +1,11 @@
+
+func main() {
+	q := &Queue{}
+	q.enqueue(1)
+	q.enqueue(2)
+	q.enqueue(3)
+	fmt.Println(q.frontQueue(), q.backQueue(), q.len())
+	fmt.Println(q.dequeue())
+	fmt.Println(q.len())
+	fmt.Println(q.isEmpty())
+}

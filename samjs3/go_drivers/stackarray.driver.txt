@@ -1,0 +1,9 @@
+
+func main() {
+	s := NewStack[int]()
+	s.Push(1)
+	s.Push(2)
+	s.Push(3)
+	fmt.Println(s.Peek(), s.Length(), s.IsEmpty())
+	fmt.Println(s.Pop(), s.Length())
+}

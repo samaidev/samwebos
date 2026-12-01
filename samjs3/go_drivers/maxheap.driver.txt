@@ -1,0 +1,17 @@
+
+type Item2 struct {
+	dist int
+	node int
+}
+
+func (a Item2) More(b any) bool { return a.dist > b.(Item2).dist }
+func (a Item2) Idx() int        { return a.node }
+
+func main() {
+	h := &MaxHeap{}
+	h.Init(nil)
+	h.Push(Item2{dist: 5, node: 1})
+	h.Push(Item2{dist: 2, node: 2})
+	h.Push(Item2{dist: 9, node: 3})
+	fmt.Println(h.Pop().(Item2).dist, h.Size())
+}

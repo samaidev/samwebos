@@ -1,0 +1,18 @@
+// 诊断3: Push 前后检查变量本体
+package main
+
+import "fmt"
+
+func main() {
+	pq := sort.MaxHeap{}
+	pq.Init(nil)
+	n0 := Item{dist: 0, node: 0}
+	n1 := Item{dist: 4, node: 1}
+	n2 := Item{dist: 1, node: 2}
+	pq.Push(n0)
+	pq.Push(n1)
+	fmt.Println("before push2 var n2:", n2)
+	pq.Push(n2)
+	fmt.Println("after push2 var n2:", n2)
+	fmt.Println("heap:", pq.slice)
+}

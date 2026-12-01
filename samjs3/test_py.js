@@ -1,0 +1,51 @@
+/* SamJS Python 引擎自动化测试 — node test_py.js */
+'use strict';
+const fs = require('fs');
+eval(fs.readFileSync(__dirname + '/py.js', 'utf8'));
+let pass = 0, fail = 0;
+const fails = [];
+function T(name, code, expect, stdin){
+  const cap = [];
+  const r = Py.run({code, out: (s) => cap.push(s), stdin: stdin || ''});
+  const out = cap.join('');
+  const ok = r.ok && (!expect || out.includes(expect));
+  if(ok) pass++;
+  else { fail++; fails.push(name); console.log('FAIL', name, '::', (r.error || '').split('\n').slice(-2).join(' ').slice(0, 110), 'OUT:' + JSON.stringify(out.slice(0, 90))); }
+}
+T('基础', 'print(1 + 2 * 3)\nprint("hello", "world")', '7');
+T('循环', 'for i in range(3):\n    print(i)', '2');
+T('列表排序', 'nums = [5, 3, 8]\nnums.sort()\nprint(nums, sum(nums))', '[3, 5, 8] 16');
+T('递归fib+推导式', 'def fib(n):\n    if n < 2: return n\n    return fib(n-1) + fib(n-2)\nprint([fib(i) for i in range(10)])', '[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]');
+T('异常', 'try:\n    1 / 0\nexcept ZeroDivisionError as e:\n    print("caught", e)\nfinally:\n    print("done")', 'caught division by zero');
+T('f字符串', 'name = "Sam"\nprint(f"hi {name}: {3.14159:.2f}")', 'hi Sam: 3.14');
+T('字典', 'd = {"a": 1, "b": 2}\nd["c"] = 3\nprint(len(d), d.get("z", 99), sorted(d.keys()))', "['a', 'b', 'c']");
+T('hashlib', 'import hashlib\nprint(hashlib.md5(b"samjs").hexdigest())', '71611113886d733e7961cb27020e70c3');
+T('json', 'import json\nprint(json.dumps({"os": "SamJS", "n": [1, 2]}, ensure_ascii=False))', '{"os": "SamJS", "n": [1, 2]}');
+T('切片', 'xs = list(range(10))\nprint(xs[2:5], xs[::-1][:3], xs[::2])', '[2, 3, 4] [9, 8, 7]');
+T('类继承+super', 'class A:\n    def hi(self): return "A"\nclass B(A):\n    def hi(self): return "B+" + super().hi()\nprint(B().hi())', 'B+A');
+T('enumerate/zip', 'print(list(enumerate("ab")))\nprint(list(zip([1,2],["x","y"])))', 'b');
+T('random/math', 'import math, random\nrandom.seed(42)\nprint(math.floor(3.7), math.gcd(12, 18), isinstance(random.randint(1, 6), int))', '3 6 True');
+T('文件', 'f = open("t.txt", "w")\nf.write("line1")\nf.close()\nprint(open("t.txt").read())', 'line1');
+T('while-break', 'i = 0\nwhile True:\n    i += 1\n    if i >= 3: break\nprint(i)', '3');
+T('lambda/sorted', 'xs = [("b", 2), ("a", 1)]\nprint(sorted(xs, key=lambda p: p[1]))', 'a');
+T('Counter', 'from collections import Counter\nprint(Counter("aabbc").most_common(2))', 'a');
+T('集合运算', 's = {1, 2, 3} | {3, 4}\nprint(len(s), 3 in s)', '4 True');
+T('类型转换', 'print(int("42"), str(3.0), bool([]), list("abc"))', '42');
+T('多返回值', 'def div(a, b):\n    return a // b, a % b\nq, r = div(17, 5)\nprint(q, r)', '3 2');
+T('异常自定义', 'class MyErr(Exception): pass\ntry:\n    raise MyErr("boom")\nexcept MyErr as e:\n    print("got", e)', 'got boom');
+T('魔法方法', 'class V:\n    def __init__(self, x): self.x = x\n    def __add__(self, o): return V(self.x + o.x)\n    def __repr__(self): return "V(" + str(self.x) + ")"\nprint(V(1) + V(2))', 'V(3)');
+T('global', 'count = 0\ndef inc():\n    global count\n    count += 1\ninc()\ninc()\nprint(count)', '2');
+T('默认参数', 'def greet(name, msg="hi"):\n    return msg + " " + name\nprint(greet("A"), greet("B", "yo"))', 'hi A yo B');
+T('str%格式化', 'print("%s=%d" % ("x", 5))\nprint("%.2f" % 3.14159)', 'x=5');
+T('嵌套函数/闭包', 'def outer():\n    n = 10\n    def inner():\n        return n * 2\n    return inner()\nprint(outer())', '20');
+T('re模块', 'import re\nprint(re.findall(r"\\d+", "a1b22c333"))\nprint(re.sub(r"\\s+", "-", "a b  c"))', '333');
+T('表达式语句', '1 + 2\nx = 5\nx * 2\nprint("ok")', 'ok');
+T('三元/链比较', 'print("big" if 10 > 5 else "small")\nprint(1 < 2 < 3)', 'big');
+T('datetime', 'from datetime import datetime\nprint(datetime.now().strftime("%Y"))', '20');
+T('itertools', 'from itertools import chain, permutations\nprint(list(chain([1], [2, 3])))\nprint(len(list(permutations("abc"))))', '6');
+T('input', 'name = input()\nprint("hi", name)', 'hi sam', 'sam\n');
+T('元组解包', 'a, b = 1, 2\na, b = b, a\nprint(a, b)', '2 1');
+T('字符串方法', 's = " Hello World "\nprint(s.strip().lower().replace("world", "samjs"))', 'hello samjs');
+T('类实例', 'class Animal:\n    def __init__(self, name):\n        self.name = name\n    def speak(self):\n        return self.name + " speaks"\nprint(Animal("cat").speak())', 'cat speaks');
+console.log('==== PY 测试汇总:', pass, '通过,', fail, '失败 ====');
+if(fails.length) console.log('失败项:', fails.join(' | '));

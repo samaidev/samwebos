@@ -1,0 +1,19 @@
+// 诊断4: 逐元素打印堆内容
+package main
+
+import "fmt"
+
+func main() {
+	pq := sort.MaxHeap{}
+	pq.Init(nil)
+	n0 := Item{dist: 0, node: 0}
+	n1 := Item{dist: 4, node: 1}
+	n2 := Item{dist: 1, node: 2}
+	pq.Push(n0)
+	pq.Push(n1)
+	pq.Push(n2)
+	fmt.Println("len:", len(pq.slice))
+	for k := range pq.slice {
+		fmt.Println("elem", k, "node:", pq.slice[k].Idx(), "dist:", pq.slice[k].(Item).dist)
+	}
+}

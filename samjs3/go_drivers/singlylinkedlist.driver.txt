@@ -1,0 +1,14 @@
+
+func main() {
+	ll := NewSingly[int]()
+	ll.AddAtBeg(1)
+	ll.AddAtEnd(2)
+	ll.AddAtEnd(3)
+	ll.Display()
+	fmt.Println(ll.Count())
+	ll.Reverse()
+	ll.Display()
+	v, _ := ll.DelAtBeg()
+	fmt.Println(v)
+	ll.Display()
+}

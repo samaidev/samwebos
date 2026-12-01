@@ -1,0 +1,11 @@
+// 驱动: knapsack.go (TheAlgorithms/Go dynamic/knapsack.go)
+// 期望输出: 220  (经典 0/1 背包: values {60,100,120}, weights {10,20,30}, W=50 → 220)
+import "fmt"
+
+func main() {
+	values := []int{60, 100, 120}
+	weights := []int{10, 20, 30}
+	fmt.Println("maxProfit:", Knapsack(50, weights, values))
+	fmt.Println("zero:", Knapsack(0, weights, values))
+	fmt.Println("small:", Knapsack(25, weights, values))
+}

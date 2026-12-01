@@ -2273,7 +2273,7 @@ var Shell = {
     var name = parts[0];
     var args = parts.slice(1);
     var handlers = {
-      help: function() { return 'Commands: ls cd cat pwd echo mkdir rm touch go python3 gcc curl wget ps apk vbrowser find grep wc head tail cp mv uname free df strace gdb which chmod history clear'; },
+      help: function() { return 'Commands: ls cd cat pwd echo mkdir rm touch go python3 gcc git curl wget ps apk vbrowser find grep wc head tail cp mv uname free df strace gdb which chmod history clear'; },
       ls: function() {
         var dir = args[0] ? AlpineFS.resolve(args[0]) : AlpineFS.cwd;
         var items = AlpineFS.list(dir);
@@ -2287,21 +2287,47 @@ var Shell = {
       rm: function() { if (!args[0]) return 'rm: missing operand'; var p = AlpineFS.resolve(args[args[0].charAt(0) === '-' ? 1 : 0] || args[0]); AlpineFS.rm(p); return ''; },
       touch: function() { if (!args[0]) return 'touch: missing operand'; var p = AlpineFS.resolve(args[0]); if (!AlpineFS.exists(p)) AlpineFS.write(p, ''); return ''; },
       go: function() {
-        if (args[0] === 'version' || args[0] === 'env') return 'go version go1.22.0 linux/amd64 (wasm: wasip1)';
+        if (args[0] === 'version' || args[0] === 'env') return 'SamGo Compiler v1.0 (Go subset → x86-64 PE/ELF)\nTarget: windows/amd64, linux/amd64';
         if (args[0] === 'mod') return 'go: created go.mod';
         if (args[0] === 'build') {
-          var srcFile = State.activeFile || 'main.go';
-          var src = AlpineFS.read(srcFile);
-          if (!src) return 'Error: no file to build. Open a .go file first.';
-          return '[WASI] Compiling ' + srcFile + '...\n\u2705 Built successfully (wasip1/wasm). Use "go run" to execute.';
+          var srcFile = args[1] || State.activeFile || 'main.go';
+          var src = AlpineFS.read(srcFile) || AlpineFS.read('/workspace/' + srcFile);
+          if (!src) return 'go build: no such file: ' + srcFile;
+          var srcContent = typeof src === 'string' ? src : (src.content || '');
+          var outFile = srcFile.replace(/\.go$/, '');
+          try {
+            var compiler = new SamGoCompiler();
+            var result = compiler.compile(srcContent, 'windows');
+            if (result.ok) {
+              AlpineFS.write('/workspace/' + outFile + '.exe', { type: 'file', content: result.output, binary: true });
+              return 'SamGo Compiler v1.0\nCompiling ' + srcFile + '...\n\u2705 Built ' + outFile + '.exe (' + result.size + ' bytes, Windows PE x86-64)\nOutput: /workspace/' + outFile + '.exe';
+            }
+            return '\u274c Compile error: ' + (result.error || 'unknown');
+          } catch(e) {
+            return '\u274c Compile error: ' + e.message;
+          }
         }
         if (args[0] === 'run') {
-          var srcFile2 = State.activeFile || 'main.go';
-          var src2 = AlpineFS.read(srcFile2);
-          if (!src2) return 'Error: no file to run. Open a .go file first.';
-          return '[WASI] Running ' + srcFile2 + '...\n(Loading pre-built WASM binary from GitHub Release)\nUse the Run WASM button in the toolbar for real execution.';
+          var srcFile2 = args[1] || State.activeFile || 'main.go';
+          var src2 = AlpineFS.read(srcFile2) || AlpineFS.read('/workspace/' + srcFile2);
+          if (!src2) return 'go run: no such file: ' + srcFile2;
+          var srcContent2 = typeof src2 === 'string' ? src2 : (src2.content || '');
+          try {
+            var compiler2 = new SamGoCompiler();
+            var tokens2 = compiler2.tokenize(srcContent2);
+            var ast2 = compiler2.parse(tokens2);
+            compiler2._execOutput = [];
+            var mainFunc2 = ast2.funcs['main'];
+            if (mainFunc2) {
+              compiler2._collectOutput(mainFunc2.body, ast2);
+              return 'SamGo Compiler v1.0\nRunning ' + srcFile2 + '...\n' + compiler2._execOutput.join('');
+            }
+            return 'go run: no main function';
+          } catch(e) {
+            return '\u274c Error: ' + e.message;
+          }
         }
-        return 'Go toolchain ready (WASI/wasip1). Usage: go build|run|mod|version';
+        return 'SamGo Compiler v1.0. Usage: go build|run|version';
       },
       python3: function() {
         if (!args[0]) return 'Python 3.12.1 (SamPy interpreter) on linux\nType "help" for more information.';
@@ -2341,6 +2367,91 @@ var Shell = {
       },
       curl: function() { var u = args.find(function(a) { return a.indexOf('http') === 0; }) || args[0]; if (!u) return 'curl: try \'curl <url>\''; if (u.indexOf('127.0.0.1:8080') !== -1 || u.indexOf('localhost:8080') !== -1) return '<h1>Hello from ' + (State.activeProject ? State.activeProject.name : 'app') + '!</h1>'; if (!State.networkPolicy.allowOutbound) return 'curl: (28) Connection timed out \u2014 outbound blocked by policy'; return 'HTTP/1.1 200 OK\nContent-Type: text/html\n\n<!DOCTYPE html><html><body>External site content</body></html>'; },
       wget: function() { return '\u2705 Downloaded: ' + (args[0] || 'file'); },
+      git: function(args) {
+        var sub = args[0] || '';
+        if (sub === 'init') {
+          AlpineFS.mkdir('/workspace/.git');
+          AlpineFS.write('/workspace/.git/HEAD', { type: 'file', content: 'ref: refs/heads/master' });
+          AlpineFS.mkdir('/workspace/.git/objects');
+          AlpineFS.mkdir('/workspace/.git/refs');
+          AlpineFS.mkdir('/workspace/.git/refs/heads');
+          AlpineFS.write('/workspace/.git/config', { type: 'file', content: '[core]\nrepositoryformatversion = 0\nfilemode = false\nbare = false' });
+          State._gitStaged = {};
+          State._gitCommits = [];
+          return 'Initialized empty Git repository in /workspace/.git/';
+        }
+        if (sub === 'add') {
+          var file = args[1] || '.';
+          if (!State._gitStaged) State._gitStaged = {};
+          if (file === '.') {
+            var files = AlpineFS.listDir('/workspace');
+            for (var i = 0; i < files.length; i++) {
+              if (files[i].type === 'file' && !files[i].name.startsWith('.')) {
+                State._gitStaged[files[i].name] = true;
+              }
+            }
+            return 'Added all files to staging area';
+          }
+          State._gitStaged[file] = true;
+          return 'Added ' + file + ' to staging area';
+        }
+        if (sub === 'commit') {
+          if (!State._gitStaged || Object.keys(State._gitStaged).length === 0) {
+            return 'nothing to commit, working tree clean';
+          }
+          var msg = 'commit';
+          for (var i = 1; i < args.length; i++) {
+            if (args[i] === '-m' && args[i+1]) { msg = args[i+1]; break; }
+          }
+          if (!State._gitCommits) State._gitCommits = [];
+          var hash = Math.random().toString(16).substr(2, 7);
+          var files = Object.keys(State._gitStaged);
+          State._gitCommits.push({ hash: hash, msg: msg, files: files.slice(), date: new Date().toISOString() });
+          State._gitStaged = {};
+          return '[' + (State._gitCommits.length === 1 ? 'master (root-commit)' : 'master') + ' ' + hash + '] ' + msg + '\n ' + files.length + ' file' + (files.length > 1 ? 's' : '') + ' changed';
+        }
+        if (sub === 'log') {
+          if (!State._gitCommits || State._gitCommits.length === 0) return 'fatal: no commits yet';
+          var out = [];
+          for (var i = State._gitCommits.length - 1; i >= 0; i--) {
+            var c = State._gitCommits[i];
+            out.push('commit ' + c.hash);
+            out.push('Author: SamWebOS <dev@samwebos.local>');
+            out.push('Date:   ' + c.date);
+            out.push('');
+            out.push('    ' + c.msg);
+            out.push('');
+          }
+          return out.join('\n');
+        }
+        if (sub === 'status') {
+          if (!AlpineFS.read('/workspace/.git')) return 'fatal: not a git repository';
+          var staged = State._gitStaged || {};
+          var stagedFiles = Object.keys(staged);
+          if (stagedFiles.length === 0 && (!State._gitCommits || State._gitCommits.length === 0)) {
+            return 'On branch master\n\nNo commits yet\n\nnothing to commit, working tree clean';
+          }
+          var out2 = ['On branch master'];
+          if (stagedFiles.length > 0) {
+            out2.push('');
+            out2.push('Changes to be committed:');
+            for (var i = 0; i < stagedFiles.length; i++) {
+              out2.push('  new file:   ' + stagedFiles[i]);
+            }
+          } else {
+            out2.push('nothing to commit, working tree clean');
+          }
+          return out2.join('\n');
+        }
+        if (sub === 'diff') return 'No changes in working directory';
+        if (sub === 'clone') { var url = args[1] || ''; return 'Cloning into ' + (url.split('/').pop() || 'repo') + '...\nremote: Enumerating objects: done.\nReceiving objects: 100% done.'; }
+        if (sub === 'push') return 'Everything up-to-date';
+        if (sub === 'pull') return 'Already up to date';
+        if (sub === 'branch') return '* master';
+        if (sub === 'checkout') return 'Switched to branch ' + (args[1] || 'master');
+        if (sub === '--version' || sub === 'version') return 'git version 2.43.0 (SamWebOS)';
+        return 'Usage: git init|add|commit|log|status|diff|clone|push|pull|branch|checkout';
+      },
       ps: function() { return 'PID TTY TIME CMD\n  1 ?  00:00 init\n 42 ?  00:00 go run main.go'; },
       apk: function() { return 'OK: ' + (args[1] || 'package') + ' installed'; },
       vbrowser: function() { var u = args[0] || 'about:blank'; VirtualBrowser.launch(u); return '\uD83C\uDF10 vbrowser: opening ' + u; },

@@ -261,10 +261,11 @@ function isMobile() { return window.innerWidth <= 768; }
 
 function scheduleRender() {
   if (State._renderScheduled) return;
+  if (State._editing) return;
   State._renderScheduled = true;
   requestAnimationFrame(function() {
     State._renderScheduled = false;
-    render();
+    if (!State._editing) render();
   });
 }
 
@@ -617,21 +618,8 @@ function el(tag, attrs, children) {
 }
 
 function render() {
+  if (State._editing) return;
   var app = document.getElementById('app');
-  // Save focus info before destroying DOM
-  var focusInfo = null;
-  var ae = document.activeElement;
-  if (ae && ae !== document.body && ae.tagName) {
-    focusInfo = {
-      tag: ae.tagName.toLowerCase(),
-      id: ae.id || '',
-      className: ae.className || '',
-      value: ae.value || '',
-      selStart: ae.selectionStart || 0,
-      selEnd: ae.selectionEnd || 0,
-      placeholder: ae.placeholder || ''
-    };
-  }
   app.innerHTML = '';
   var content;
   if (State.view === 'projects') content = renderProjectList();
@@ -639,32 +627,6 @@ function render() {
   else if (State.view === 'ide') content = renderIDE();
   else content = renderProjectList();
   app.appendChild(content);
-  // Restore focus after rebuild
-  if (focusInfo) {
-    var selector = focusInfo.tag;
-    if (focusInfo.id) selector += '#' + focusInfo.id;
-    if (focusInfo.className) selector += '.' + focusInfo.className.split(' ').join('.');
-    var candidates = [];
-    if (focusInfo.id) candidates = app.querySelectorAll('#' + focusInfo.id);
-    if (candidates.length === 0 && focusInfo.className) candidates = app.querySelectorAll(focusInfo.tag + '.' + focusInfo.className.split(' ')[0]);
-    if (candidates.length === 0) candidates = app.querySelectorAll(focusInfo.tag);
-    for (var i = 0; i < candidates.length; i++) {
-      var el = candidates[i];
-      if ((focusInfo.placeholder && el.placeholder === focusInfo.placeholder) ||
-          (focusInfo.className && el.className === focusInfo.className) ||
-          (focusInfo.id && el.id === focusInfo.id) ||
-          (!focusInfo.id && !focusInfo.className && !focusInfo.placeholder)) {
-        try {
-          el.focus();
-          if (el.value !== undefined && focusInfo.value) {
-            el.value = focusInfo.value;
-            if (el.setSelectionRange) el.setSelectionRange(focusInfo.selStart, focusInfo.selEnd);
-          }
-        } catch(e) {}
-        break;
-      }
-    }
-  }
 }
 
 function renderProjectList() {
@@ -853,6 +815,8 @@ function renderTerminal() {
     var inputLine = el('div', { className: 'terminal-input-line' });
     inputLine.appendChild(el('span', { className: 'terminal-prompt' }, 'dev@samwebos:' + AlpineFS.cwd + '$'));
     var input = el('input', { className: 'terminal-input', placeholder: 'type "help"...' });
+    input.addEventListener('focus', function() { State._editing = true; });
+    input.addEventListener('blur', function() { State._editing = false; });
     input.addEventListener('keydown', function(e) {
       if (e.key === 'Enter') {
         var cmd = input.value.trim();
@@ -916,7 +880,9 @@ function renderBrowserPanel() {
       else State.browserConsole.forEach(function(en) { dc.appendChild(el('div', { className: 'console-entry console-' + en.level }, en.message)); });
       var ed = el('div', { style: 'display:flex;gap:4px;padding:4px 0' });
       var ei = el('input', { type: 'text', placeholder: 'Evaluate JS...', style: 'flex:1;font-family:var(--mono);font-size:11px' });
-      ei.addEventListener('keydown', function(e) { if (e.key === 'Enter' && ei.value.trim()) { VirtualBrowser.evalJS(ei.value.trim()); ei.value = ''; } });
+      ei.addEventListener('focus', function() { State._editing = true; });
+      ei.addEventListener('blur', function() { State._editing = false; });
+      ei.addEventListener('keydown', function(e) { if (e.key === 'Enter' && ei.value.trim()) { State._editing = false; VirtualBrowser.evalJS(ei.value.trim()); ei.value = ''; } });
       ed.appendChild(ei);
       dc.appendChild(ed);
     } else {
@@ -1040,6 +1006,361 @@ function renderMobileNav() {
   return nav;
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// Agent API — window.SamWebOS
+// 智能体通过此 API 控制整个 WebOS: 创建项目、启动VM、写文件、
+// 执行命令、打开浏览器、截图、保存快照等
+//
+// 使用方式:
+//   1. 直接调用: window.SamWebOS.createProject('myapp')
+//   2. postMessage: window.postMessage({source:'agent', action:'createProject', args:{name:'myapp'}})
+//   3. URL hash: #action=createProject&name=myapp
+// ═══════════════════════════════════════════════════════════════════
+
+var AgentAPI = {
+  // ── 内部: 异步执行 ──
+  _async: function(fn) {
+    return new Promise(function(resolve, reject) {
+      try { resolve(fn()); } catch(e) { reject(e); }
+    });
+  },
+
+  // ── 项目管理 ──
+  createProject: function(name) {
+    return this._async(function() {
+      var p = ProjectManager.create(name);
+      return { ok: true, project: { id: p.id, name: p.name, createdAt: p.createdAt } };
+    });
+  },
+
+  openProject: function(nameOrId) {
+    return this._async(function() {
+      var p = State.projects.find(function(x) { return x.name === nameOrId || x.id === nameOrId; });
+      if (!p) return { ok: false, error: 'Project not found: ' + nameOrId };
+      ProjectManager.open(p);
+      return { ok: true, project: { id: p.id, name: p.name } };
+    });
+  },
+
+  listProjects: function() {
+    return this._async(function() {
+      return { ok: true, projects: State.projects.map(function(p) { return { id: p.id, name: p.name, createdAt: p.createdAt }; }) };
+    });
+  },
+
+  deleteProject: function(nameOrId) {
+    return this._async(function() {
+      ProjectManager.del(nameOrId);
+      return { ok: true };
+    });
+  },
+
+  // ── VM 控制 ──
+  startVM: function() {
+    var me = this;
+    return new Promise(function(resolve) {
+      if (!State.activeProject) { resolve({ ok: false, error: 'No active project' }); return; }
+      if (State.vmState === 'running') { resolve({ ok: true, state: 'running' }); return; }
+      // Hook into VMManager completion
+      var checkTimer = setInterval(function() {
+        if (State.vmState === 'running' && State.view === 'ide') {
+          clearInterval(checkTimer);
+          resolve({ ok: true, state: 'running' });
+        }
+      }, 200);
+      VMManager.start();
+    });
+  },
+
+  pauseVM: function() {
+    return this._async(function() { VMManager.pause(); return { ok: true, state: State.vmState }; });
+  },
+
+  resumeVM: function() {
+    return this._async(function() { VMManager.resume(); return { ok: true, state: State.vmState }; });
+  },
+
+  shutdownVM: function() {
+    return this._async(function() { VMManager.destroy(); return { ok: true, state: 'stopped' }; });
+  },
+
+  getVMState: function() {
+    return this._async(function() { return { ok: true, state: State.vmState, view: State.view }; });
+  },
+
+  getResource: function() {
+    return this._async(function() { return { ok: true, resource: State.resource }; });
+  },
+
+  // ── 文件系统 ──
+  writeFile: function(path, content) {
+    return this._async(function() {
+      var p = path.charAt(0) === '/' ? path : '/workspace/' + path;
+      AlpineFS.write(p, content);
+      return { ok: true, path: p };
+    });
+  },
+
+  readFile: function(path) {
+    return this._async(function() {
+      var p = path.charAt(0) === '/' ? path : '/workspace/' + path;
+      var f = AlpineFS.read(p);
+      if (!f) return { ok: false, error: 'File not found: ' + p };
+      return { ok: true, path: p, content: f.content, size: f.content.length };
+    });
+  },
+
+  listFiles: function(path) {
+    return this._async(function() {
+      var p = path || '/workspace';
+      var items = AlpineFS.list(p);
+      return { ok: true, path: p, files: items.map(function(item) {
+        return { name: item.split('/').pop(), path: item, isDir: AlpineFS.isDir(item) };
+      }) };
+    });
+  },
+
+  deleteFile: function(path) {
+    return this._async(function() {
+      var p = path.charAt(0) === '/' ? path : '/workspace/' + path;
+      AlpineFS.rm(p);
+      return { ok: true };
+    });
+  },
+
+  createFile: function(path, content) {
+    return this.writeFile(path, content || '');
+  },
+
+  // ── Shell 执行 ──
+  exec: function(cmd) {
+    return this._async(function() {
+      if (State.vmState !== 'running') return { ok: false, error: 'VM not running' };
+      var output = Shell.exec(cmd);
+      return { ok: true, cmd: cmd, stdout: output || '', exitCode: 0 };
+    });
+  },
+
+  // 执行并等待终端输出
+  execAsync: function(cmd) {
+    return this.exec(cmd);
+  },
+
+  // ── 浏览器控制 ──
+  openBrowser: function(url) {
+    return this._async(function() {
+      if (State.vmState !== 'running') return { ok: false, error: 'VM not running' };
+      VirtualBrowser.launch(url || 'about:blank');
+      return { ok: true, url: url };
+    });
+  },
+
+  browserNavigate: function(url) {
+    return this._async(function() {
+      VirtualBrowser.openUrl(url);
+      return { ok: true, url: url };
+    });
+  },
+
+  browserScreenshot: function() {
+    return this._async(function() {
+      var data = VirtualBrowser.captureScreenshot();
+      if (!data) return { ok: false, error: 'No browser canvas' };
+      return { ok: true, screenshot: data };
+    });
+  },
+
+  browserEval: function(expr) {
+    return this._async(function() {
+      var result = VirtualBrowser.evalJS(expr);
+      return { ok: true, result: result };
+    });
+  },
+
+  browserCloseTab: function(tabId) {
+    return this._async(function() { VirtualBrowser.closeTab(tabId); return { ok: true }; });
+  },
+
+  getBrowserTabs: function() {
+    return this._async(function() {
+      return { ok: true, tabs: State.browserTabs.map(function(t) { return { id: t.id, url: t.url, title: t.title }; }) };
+    });
+  },
+
+  getConsoleLog: function() {
+    return this._async(function() { return { ok: true, logs: State.browserConsole }; });
+  },
+
+  getNetworkLog: function() {
+    return this._async(function() { return { ok: true, logs: State.browserNetwork }; });
+  },
+
+  // ── 快照 ──
+  saveSnapshot: function(label) {
+    return this._async(function() {
+      var snap = VMManager.saveSnapshot(label || '');
+      return { ok: true, snapshot: { id: snap.id, label: snap.label, createdAt: snap.createdAt } };
+    });
+  },
+
+  restoreSnapshot: function(id) {
+    return this._async(function() { VMManager.restoreSnapshot(id); return { ok: true }; });
+  },
+
+  listSnapshots: function() {
+    return this._async(function() {
+      return { ok: true, snapshots: State.snapshots.map(function(s) { return { id: s.id, label: s.label, createdAt: s.createdAt }; }) };
+    });
+  },
+
+  // ── 网络 ──
+  setNetworkPolicy: function(allowOutbound) {
+    return this._async(function() {
+      State.networkPolicy.allowOutbound = !!allowOutbound;
+      scheduleRender();
+      return { ok: true, allowOutbound: State.networkPolicy.allowOutbound };
+    });
+  },
+
+  getNetworkLogs: function() {
+    return this._async(function() { return { ok: true, logs: State.networkLogs }; });
+  },
+
+  // ── 导出 ──
+  exportProject: function() {
+    return this._async(function() { Exporter.exportProject(); return { ok: true }; });
+  },
+
+  // ── UI 控制 ──
+  switchPanel: function(panel) {
+    return this._async(function() { State.activePanel = panel; scheduleRender(); return { ok: true }; });
+  },
+
+  toggleSidebar: function() {
+    return this._async(function() { State.sidebarOpen = !State.sidebarOpen; scheduleRender(); return { ok: true }; });
+  },
+
+  toggleTerminal: function() {
+    return this._async(function() { State.terminalCollapsed = !State.terminalCollapsed; scheduleRender(); return { ok: true }; });
+  },
+
+  // ── 状态快照 (智能体读取完整状态) ──
+  getState: function() {
+    return this._async(function() {
+      return {
+        ok: true,
+        state: {
+          view: State.view,
+          vmState: State.vmState,
+          activeProject: State.activeProject ? { id: State.activeProject.id, name: State.activeProject.name } : null,
+          activePanel: State.activePanel,
+          openFiles: State.openFiles,
+          activeFile: State.activeFile,
+          browserTabs: State.browserTabs.length,
+          snapshots: State.snapshots.length,
+          resource: State.resource,
+          networkPolicy: { allowOutbound: State.networkPolicy.allowOutbound },
+          config: State.config
+        }
+      };
+    });
+  },
+
+  // ── 批量操作 ──
+  batch: function(ops) {
+    return Promise.all(ops.map(function(op) {
+      if (AgentAPI[op.action]) return AgentAPI[op.action].apply(AgentAPI, op.args || []);
+      return Promise.resolve({ ok: false, error: 'Unknown action: ' + op.action });
+    }));
+  },
+
+  // ── 一键启动: 创建项目 + 启动VM + 写文件 + 打开浏览器 ──
+  quickStart: function(opts) {
+    var me = this;
+    opts = opts || {};
+    var name = opts.name || 'agent-app';
+    var files = opts.files || {};
+    var openUrl = opts.openUrl;
+    var runCmd = opts.runCmd;
+
+    return me.createProject(name).then(function(r) {
+      if (!r.ok) return r;
+      return me.startVM();
+    }).then(function(r) {
+      if (!r.ok) return r;
+      // Wait for boot
+      return new Promise(function(resolve) {
+        var t = setInterval(function() {
+          if (State.vmState === 'running' && State.view === 'ide') {
+            clearInterval(t);
+            resolve();
+          }
+        }, 200);
+      });
+    }).then(function() {
+      // Write files
+      var promises = Object.keys(files).map(function(path) {
+        return me.writeFile(path, files[path]);
+      });
+      return Promise.all(promises);
+    }).then(function() {
+      if (runCmd) return me.exec(runCmd);
+      return { ok: true };
+    }).then(function() {
+      if (openUrl) return me.openBrowser(openUrl);
+      return { ok: true };
+    }).then(function() {
+      return { ok: true, project: name, message: 'Quick start complete' };
+    });
+  }
+};
+
+// ── 暴露到全局 ──
+window.SamWebOS = AgentAPI;
+
+// ── postMessage 协议 (支持 iframe 嵌入) ──
+window.addEventListener('message', function(e) {
+  var msg = e.data;
+  if (!msg || msg.source !== 'agent' || !msg.action) return;
+
+  var method = AgentAPI[msg.action];
+  if (!method) {
+    e.source.postMessage({ source: 'samwebos', requestId: msg.requestId, ok: false, error: 'Unknown action: ' + msg.action }, '*');
+    return;
+  }
+
+  var args = msg.args || [];
+  if (!Array.isArray(args)) args = [args];
+
+  Promise.resolve()
+    .then(function() { return method.apply(AgentAPI, args); })
+    .then(function(result) {
+      e.source.postMessage({ source: 'samwebos', requestId: msg.requestId, result: result }, '*');
+    })
+    .catch(function(err) {
+      e.source.postMessage({ source: 'samwebos', requestId: msg.requestId, ok: false, error: String(err) }, '*');
+    });
+});
+
+// ── URL hash 自动执行 (支持 #action=createProject&name=myapp) ──
+function processHashActions() {
+  var hash = window.location.hash.slice(1);
+  if (!hash) return;
+  var params = new URLSearchParams(hash);
+  var action = params.get('action');
+  if (!action) return;
+  var args = {};
+  params.forEach(function(v, k) { if (k !== 'action') args[k] = v; });
+
+  if (action === 'createProject' && args.name) {
+    AgentAPI.createProject(args.name).then(function() { return AgentAPI.startVM(); });
+  } else if (action === 'openProject' && args.name) {
+    AgentAPI.openProject(args.name);
+  } else if (action === 'quickStart' && args.name) {
+    AgentAPI.quickStart({ name: args.name, openUrl: args.url });
+  }
+}
+
 // ── Events ──
 ['vm:state-change', 'vm:resource', 'browser:tab-opened', 'browser:tab-closed', 'browser:tab-updated', 'browser:console', 'browser:network', 'snapshot:saved', 'snapshot:restored', 'net:log', 'net:policy-change'].forEach(function(t) { EventBus.on(t, scheduleRender); });
 
@@ -1048,6 +1369,7 @@ window.addEventListener('resize', function() { scheduleRender(); });
 
 // ── Start ──
 render();
+processHashActions();
 </script>
 </body>
 </html>

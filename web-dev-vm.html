@@ -250,6 +250,7 @@ var State = {
   networkLogs: [],
   resource: { cpu: 0, mem: 0, disk: 0, uptime: 0 },
   config: { fullOsBrowser: true, idleTimeoutMs: 300000, maxConcurrentVMs: 3 },
+  _editing: false,
   modal: null,
   sidebarOpen: false,
   terminalCollapsed: false,
@@ -617,6 +618,20 @@ function el(tag, attrs, children) {
 
 function render() {
   var app = document.getElementById('app');
+  // Save focus info before destroying DOM
+  var focusInfo = null;
+  var ae = document.activeElement;
+  if (ae && ae !== document.body && ae.tagName) {
+    focusInfo = {
+      tag: ae.tagName.toLowerCase(),
+      id: ae.id || '',
+      className: ae.className || '',
+      value: ae.value || '',
+      selStart: ae.selectionStart || 0,
+      selEnd: ae.selectionEnd || 0,
+      placeholder: ae.placeholder || ''
+    };
+  }
   app.innerHTML = '';
   var content;
   if (State.view === 'projects') content = renderProjectList();
@@ -624,6 +639,32 @@ function render() {
   else if (State.view === 'ide') content = renderIDE();
   else content = renderProjectList();
   app.appendChild(content);
+  // Restore focus after rebuild
+  if (focusInfo) {
+    var selector = focusInfo.tag;
+    if (focusInfo.id) selector += '#' + focusInfo.id;
+    if (focusInfo.className) selector += '.' + focusInfo.className.split(' ').join('.');
+    var candidates = [];
+    if (focusInfo.id) candidates = app.querySelectorAll('#' + focusInfo.id);
+    if (candidates.length === 0 && focusInfo.className) candidates = app.querySelectorAll(focusInfo.tag + '.' + focusInfo.className.split(' ')[0]);
+    if (candidates.length === 0) candidates = app.querySelectorAll(focusInfo.tag);
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if ((focusInfo.placeholder && el.placeholder === focusInfo.placeholder) ||
+          (focusInfo.className && el.className === focusInfo.className) ||
+          (focusInfo.id && el.id === focusInfo.id) ||
+          (!focusInfo.id && !focusInfo.className && !focusInfo.placeholder)) {
+        try {
+          el.focus();
+          if (el.value !== undefined && focusInfo.value) {
+            el.value = focusInfo.value;
+            if (el.setSelectionRange) el.setSelectionRange(focusInfo.selStart, focusInfo.selEnd);
+          }
+        } catch(e) {}
+        break;
+      }
+    }
+  }
 }
 
 function renderProjectList() {
@@ -784,10 +825,11 @@ function renderEditor() {
     var ta = el('textarea', { className: 'editor-content', spellcheck: 'false' });
     ta.value = content;
     var saveTimer = null;
+    State._editing = true;
     ta.addEventListener('input', function() {
-      AlpineFS.write(State.activeFile, ta.value);
+      AlpineFS.fs[State.activeFile] = { type: 'file', content: ta.value };
       if (saveTimer) clearTimeout(saveTimer);
-      saveTimer = setTimeout(function() { State.terminalHistory.push('\uD83D\uDCBE Saved: ' + State.activeFile); scheduleRender(); }, 1000);
+      saveTimer = setTimeout(function() { State._editing = false; State.terminalHistory.push('\uD83D\uDCBE Saved: ' + State.activeFile); }, 1500);
     });
     ta.addEventListener('keydown', function(e) { if (e.key === 'Tab') { e.preventDefault(); var s = ta.selectionStart; ta.value = ta.value.substring(0, s) + '  ' + ta.value.substring(ta.selectionEnd); ta.selectionStart = ta.selectionEnd = s + 2; } });
     wrap.appendChild(ta);
@@ -999,7 +1041,7 @@ function renderMobileNav() {
 }
 
 // ── Events ──
-['vm:state-change', 'vm:resource', 'browser:tab-opened', 'browser:tab-closed', 'browser:tab-updated', 'browser:console', 'browser:network', 'snapshot:saved', 'snapshot:restored', 'net:log', 'net:policy-change', 'fs:file-changed'].forEach(function(t) { EventBus.on(t, scheduleRender); });
+['vm:state-change', 'vm:resource', 'browser:tab-opened', 'browser:tab-closed', 'browser:tab-updated', 'browser:console', 'browser:network', 'snapshot:saved', 'snapshot:restored', 'net:log', 'net:policy-change'].forEach(function(t) { EventBus.on(t, scheduleRender); });
 
 // ── Resize handler ──
 window.addEventListener('resize', function() { scheduleRender(); });

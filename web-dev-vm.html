@@ -431,6 +431,15 @@ var VMManager = {
       State.resource.mem = 128 + Math.floor(Math.random() * 64);
       State.resource.disk = 256 + Math.floor(Math.random() * 32);
       State.resource.uptime += 3;
+      // Update status bar directly without full re-render
+      var sb = document.querySelector('.statusbar');
+      if (sb && !State._editing) {
+        var items = sb.querySelectorAll('.item');
+        if (items.length >= 2) {
+          if (items[0]) items[0].textContent = 'CPU: ' + Math.round(State.resource.cpu * 100) + '%';
+          if (items[1]) items[1].textContent = 'MEM: ' + State.resource.mem + 'MB';
+        }
+      }
     }, 3000);
   },
   stopResourceMonitor: function() { if (this._timer) { clearInterval(this._timer); this._timer = null; } },
@@ -828,7 +837,17 @@ function renderTerminal() {
         if (output === null) { State.terminalHistory = []; }
         else if (output) { State.terminalHistory.push(output); }
         input.value = '';
-        scheduleRender();
+        // Direct DOM update — don't full re-render (keeps keyboard open on mobile)
+        var tbody = document.querySelector('.terminal-body');
+        if (tbody) {
+          tbody.innerHTML = '';
+          State.terminalHistory.forEach(function(line) {
+            var d = document.createElement('div');
+            d.textContent = line;
+            tbody.appendChild(d);
+          });
+          tbody.scrollTop = tbody.scrollHeight;
+        }
       } else if (e.key === 'ArrowUp') { e.preventDefault(); if (State.cmdHistoryIdx > 0) { State.cmdHistoryIdx--; input.value = State.cmdHistory[State.cmdHistoryIdx] || ''; } }
       else if (e.key === 'ArrowDown') { e.preventDefault(); if (State.cmdHistoryIdx < State.cmdHistory.length - 1) { State.cmdHistoryIdx++; input.value = State.cmdHistory[State.cmdHistoryIdx] || ''; } else { State.cmdHistoryIdx = State.cmdHistory.length; input.value = ''; } }
     });
@@ -882,7 +901,7 @@ function renderBrowserPanel() {
       var ei = el('input', { type: 'text', placeholder: 'Evaluate JS...', style: 'flex:1;font-family:var(--mono);font-size:11px' });
       ei.addEventListener('focus', function() { State._editing = true; });
       ei.addEventListener('blur', function() { State._editing = false; });
-      ei.addEventListener('keydown', function(e) { if (e.key === 'Enter' && ei.value.trim()) { State._editing = false; VirtualBrowser.evalJS(ei.value.trim()); ei.value = ''; } });
+      ei.addEventListener('keydown', function(e) { if (e.key === 'Enter' && ei.value.trim()) { State._editing = false; ei.blur(); VirtualBrowser.evalJS(ei.value.trim()); ei.value = ''; } });
       ed.appendChild(ei);
       dc.appendChild(ed);
     } else {
@@ -1362,10 +1381,12 @@ function processHashActions() {
 }
 
 // ── Events ──
-['vm:state-change', 'vm:resource', 'browser:tab-opened', 'browser:tab-closed', 'browser:tab-updated', 'browser:console', 'browser:network', 'snapshot:saved', 'snapshot:restored', 'net:log', 'net:policy-change'].forEach(function(t) { EventBus.on(t, scheduleRender); });
+// Only re-render on structural changes, NOT on resource updates
+['vm:state-change', 'browser:tab-opened', 'browser:tab-closed', 'browser:tab-updated', 'snapshot:saved', 'snapshot:restored', 'net:policy-change'].forEach(function(t) { EventBus.on(t, scheduleRender); });
 
 // ── Resize handler ──
-window.addEventListener('resize', function() { scheduleRender(); });
+// Removed: resize → scheduleRender causes keyboard dismissal on mobile
+// Layout is CSS-responsive, no JS needed for resize
 
 // ── Start ──
 render();

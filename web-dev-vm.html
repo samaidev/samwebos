@@ -246,7 +246,7 @@ var State = {
   browserDevToolsOpen: false,
   browserDevToolsTab: 'console',
   snapshots: [],
-  networkPolicy: { allowOutbound: true, allowList: [], denyList: [], auditLog: true, maxConnections: 50 },
+  networkPolicy: { allowOutbound: true, allowList: [], denyList: [], blocklist: [], auditLog: true, maxConnections: 50 },
   networkLogs: [],
   resource: { cpu: 0, mem: 0, disk: 0, uptime: 0 },
   config: { fullOsBrowser: true, idleTimeoutMs: 300000, maxConcurrentVMs: 3 },
@@ -598,7 +598,7 @@ var Exporter = {
 
 // ── ProjectManager ──
 var ProjectManager = {
-  create: function(name) { var p = { id: 'proj_' + Date.now(), name: name, createdAt: Date.now(), updatedAt: Date.now() }; State.projects.push(p); State.activeProject = p; return p; },
+  create: function(name) { var p = { id: 'proj_' + Date.now() + '_' + Math.random().toString(36).slice(2,6), name: name, createdAt: Date.now(), updatedAt: Date.now() }; State.projects.push(p); State.activeProject = p; return p; },
   open: function(p) { State.activeProject = p; VMManager.start(); },
   del: function(id) { State.projects = State.projects.filter(function(p) { return p.id !== id; }); }
 };
@@ -1181,6 +1181,7 @@ var AgentAPI = {
     });
   },
 
+  screenshot: function() { return this.browserScreenshot(); },
   browserScreenshot: function() {
     return this._async(function() {
       var data = VirtualBrowser.captureScreenshot();
@@ -1335,6 +1336,15 @@ var AgentAPI = {
 };
 
 // ── 暴露到全局 ──
+AgentAPI._handleMessage = function(e) {
+  var msg = e.data;
+  if (!msg || msg.source !== 'agent' || !msg.action) return;
+  var method = AgentAPI[msg.action];
+  if (!method) { if (e.source) e.source.postMessage({ source: 'samwebos', requestId: msg.requestId, ok: false, error: 'Unknown action: ' + msg.action }, '*'); return; }
+  var args = msg.args || [];
+  if (!Array.isArray(args)) args = [args];
+  Promise.resolve().then(function() { return method.apply(AgentAPI, args); }).then(function(result) { if (e.source) e.source.postMessage({ source: 'samwebos', requestId: msg.requestId, result: result }, '*'); }).catch(function(err) { if (e.source) e.source.postMessage({ source: 'samwebos', requestId: msg.requestId, ok: false, error: String(err) }, '*'); });
+};
 window.SamWebOS = AgentAPI;
 
 // ── postMessage 协议 (支持 iframe 嵌入) ──

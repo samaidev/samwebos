@@ -17,7 +17,7 @@
 
 function VirtualFS() {
   this.files = {};
-  this.fds = { 0: { path: '/dev/stdin', mode: 'r' }, 1: { path: '/dev/stdout', mode: 'w' }, 2: { path: '/dev/stderr', mode: 'w' } };
+  this.fds = { 0: { path: '/dev/stdin', mode: 'r', offset: 0 }, 1: { path: '/dev/stdout', mode: 'w', offset: 0 }, 2: { path: '/dev/stderr', mode: 'w', offset: 0 } };
   this.nextFd = 3;
 }
 
@@ -171,10 +171,11 @@ WASIHost.prototype.getImports = function() {
           var bufPtr = view.getUint32(iovPtr, true);
           var bufLen = view.getUint32(iovPtr + 4, true);
           var data = self.fs.readFd(fd, bufLen);
-          if (!data) break;
+          if (!data || data.length === 0) break; // EOF
           var buf = new Uint8Array(mem.buffer, bufPtr, bufLen);
           buf.set(data);
           totalRead += data.length;
+          if (data.length < bufLen) break; // partial read = done
         }
 
         writeU32(mem, nreadPtr, totalRead);
@@ -321,9 +322,140 @@ WASIHost.prototype.getImports = function() {
       },
 
       // poll_oneoff(in_ptr, out_ptr, nsubscriptions, nevents_ptr) -> errno
-      poll_oneoff: function() {
-        return WASIHost.ERRNO.NOSYS;
+      poll_oneoff: function(inPtr, outPtr, nsubs, neventsPtr) {
+        var mem = getMemory(self.instance);
+        // Return 0 events — nothing to poll
+        writeU32(mem, neventsPtr, 0);
+        return WASIHost.ERRNO.SUCCESS;
       },
+
+      // fd_fdstat_set_flags(fd, fdflags) -> errno
+      fd_fdstat_set_flags: function(fd, fdflags) {
+        // We don't enforce flags, just succeed
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // fd_prestat_get(fd, prestat_ptr) -> errno
+      // Go runtime probes fd 3,4,5... looking for preopened dirs
+      // Return EBADF for all — we have no preopened dirs
+      fd_prestat_get: function(fd, prestatPtr) {
+        return WASIHost.ERRNO.BADF;
+      },
+
+      // fd_prestat_dir_name(fd, path_ptr, path_len_ptr) -> errno
+      fd_prestat_dir_name: function(fd, pathPtr, pathLenPtr) {
+        return WASIHost.ERRNO.BADF;
+      },
+
+      // fd_readdir(fd, buf_ptr, buf_len, cookie, bufused_ptr) -> errno
+      fd_readdir: function(fd, bufPtr, bufLen, cookie, bufusedPtr) {
+        var mem = getMemory(self.instance);
+        writeU32(mem, bufusedPtr, 0);
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // fd_sync(fd) -> errno
+      fd_sync: function(fd) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // fd_datasync(fd) -> errno
+      fd_datasync: function(fd) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // fd_allocate(fd, offset, len) -> errno
+      fd_allocate: function(fd, offset, len) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // path_create_directory(dir_fd, path_ptr, path_len) -> errno
+      path_create_directory: function(dirFd, pathPtr, pathLen) {
+        var mem = getMemory(self.instance);
+        var path = readStr(mem, pathPtr, pathLen);
+        self.fs.mkdir(path);
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // path_remove_directory(dir_fd, path_ptr, path_len) -> errno
+      path_remove_directory: function(dirFd, pathPtr, pathLen) {
+        var mem = getMemory(self.instance);
+        var path = readStr(mem, pathPtr, pathLen);
+        self.fs.rm(path);
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // path_rename(old_dir_fd, old_path_ptr, old_path_len, new_dir_fd, new_path_ptr, new_path_len) -> errno
+      path_rename: function(oldDirFd, oldPathPtr, oldPathLen, newDirFd, newPathPtr, newPathLen) {
+        var mem = getMemory(self.instance);
+        var oldPath = readStr(mem, oldPathPtr, oldPathLen);
+        var newPath = readStr(mem, newPathPtr, newPathLen);
+        var data = self.fs.read(oldPath);
+        if (data) {
+          self.fs.write(newPath, new TextDecoder().decode(data));
+          self.fs.rm(oldPath);
+        }
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // path_filestat_get(dir_fd, flags, path_ptr, path_len, stat_ptr) -> errno
+      path_filestat_get: function(dirFd, flags, pathPtr, pathLen, statPtr) {
+        var mem = getMemory(self.instance);
+        var view = new DataView(mem.buffer);
+        var path = readStr(mem, pathPtr, pathLen);
+        // 64-bit size at offset 0, 0 for everything else
+        var data = self.fs.read(path);
+        var size = data ? BigInt(data.length) : BigInt(0);
+        view.setBigUint64(statPtr, size, true);
+        for (var i = 8; i < 64; i++) view.setUint8(statPtr + i, 0);
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // fd_filestat_get(fd, stat_ptr) -> errno
+      fd_filestat_get: function(fd, statPtr) {
+        var mem = getMemory(self.instance);
+        var view = new DataView(mem.buffer);
+        for (var i = 0; i < 64; i++) view.setUint8(statPtr + i, 0);
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // fd_filestat_set_size(fd, size) -> errno
+      fd_filestat_set_size: function(fd, size) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // fd_readlink(fd, path_ptr, path_len, buf_ptr, buf_len, nread_ptr) -> errno
+      fd_readlink: function(fd, pathPtr, pathLen, bufPtr, bufLen, nreadPtr) {
+        var mem = getMemory(self.instance);
+        writeU32(mem, nreadPtr, 0);
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // path_symlink(old_path_ptr, old_path_len, dir_fd, new_path_ptr, new_path_len) -> errno
+      path_symlink: function(oldPathPtr, oldPathLen, dirFd, newPathPtr, newPathLen) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // path_link(old_dir_fd, old_path_ptr, old_path_len, new_dir_fd, new_path_ptr, new_path_len) -> errno
+      path_link: function(oldDirFd, oldPathPtr, oldPathLen, newDirFd, newPathPtr, newPathLen) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // clock_res_get(clock_id, resolution_ptr) -> errno
+      clock_res_get: function(clockId, resolutionPtr) {
+        var mem = getMemory(self.instance);
+        var view = new DataView(mem.buffer);
+        view.setBigUint64(resolutionPtr, BigInt(1), true); // 1ns resolution
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // proc_raise(sig) -> errno
+      proc_raise: function(sig) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // sched_subscrib
+      // (not a real WASI function, but some runtimes need it)
     }
   };
 };
@@ -352,6 +484,12 @@ WASIRunner.prototype.run = async function(wasmBinary, opts) {
   });
   this.wasi.onStdout = opts.onStdout;
   this.wasi.onStderr = opts.onStderr;
+
+  // Set up stdin: write stdin data to /dev/stdin in the virtual filesystem
+  if (opts.stdin) {
+    var stdinBytes = new TextEncoder().encode(opts.stdin);
+    this.wasi.fs.files['/dev/stdin'] = { content: stdinBytes, mtime: Date.now() };
+  }
 
   var imports = this.wasi.getImports();
   // Also provide Go's wasm_exec.js support imports if needed

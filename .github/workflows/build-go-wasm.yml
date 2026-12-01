@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths: ['ci/build-go-wasm.sh', '.github/workflows/build-go-wasm.yml']
   workflow_dispatch:
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest

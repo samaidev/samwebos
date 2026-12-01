@@ -2434,6 +2434,9 @@ var VirtualBrowser = {
   _currentHtml: '',
   _frameTimer: null,
   launch: function(url) {
+    if (!url) {
+      url = (State.activeProject ? '/workspace/index.html' : 'about:blank');
+    }
     this.openUrl(url);
     State.activePanel = 'browser';
     scheduleRender();
@@ -2441,6 +2444,9 @@ var VirtualBrowser = {
     setTimeout(function() { me.startFrameStream(); }, 100);
   },
   openUrl: function(url) {
+    if (!url || typeof url !== 'string') url = 'about:blank';
+    url = url.trim();
+    if (!url) url = 'about:blank';
     var tab = { id: 'tab_' + Date.now(), url: url, title: this.getPageTitle(url), history: [url], historyIndex: 0, isLoading: true, canGoBack: false, canGoForward: false };
     State.browserTabs.push(tab);
     State.activeBrowserTab = tab.id;
@@ -2456,13 +2462,18 @@ var VirtualBrowser = {
     scheduleRender();
   },
   getPageTitle: function(url) {
+    if (!url || typeof url !== 'string') return 'New Tab';
+    if (url === 'about:blank') return 'New Tab';
     if (url.indexOf('file://') === 0 || url.indexOf('/workspace') === 0) return url.split('/').pop() || 'Local File';
     if (url.indexOf('127.0.0.1:8080') !== -1 || url.indexOf('localhost:8080') !== -1) return 'Local Server :8080';
     return url.replace(/^https?:\/\//, '').split('/')[0];
   },
   renderPage: function(url) {
+    if (!url || typeof url !== 'string') url = 'about:blank';
     var html = '';
-    if (url.indexOf('file://') === 0 || url.indexOf('/workspace') === 0) {
+    if (url === 'about:blank') {
+      html = '<html><body style="font-family:sans-serif;padding:40px;color:#888"><h2>New Tab</h2><p>Enter a URL above to start browsing.</p></body></html>';
+    } else if (url.indexOf('file://') === 0 || url.indexOf('/workspace') === 0) {
       var path = url.replace(/^file:\/\//, '');
       var f = AlpineFS.read(path);
       html = f ? f.content : '<h1>File not found: ' + path + '</h1>';

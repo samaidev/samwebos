@@ -2319,7 +2319,25 @@ var Shell = {
       gcc: function() {
         var srcFile = args.find(function(a) { return a.indexOf('.c') !== -1; });
         if (!srcFile) return 'Usage: gcc <file.c> -o <output>';
-        return '\u2705 Compiled: a.out (ELF 64-bit LSB executable, x86-64, statically linked)\n[WASI] C compilation requires a C-to-WASM toolchain (planned).';
+        var src = AlpineFS.read(srcFile) || AlpineFS.read('/workspace/' + srcFile);
+        if (!src) return 'gcc: error: ' + srcFile + ': No such file';
+        var srcContent = typeof src === 'string' ? src : (src.content || '');
+        var outFile = 'a.out';
+        for (var i = 0; i < args.length; i++) {
+          if (args[i] === '-o' && args[i+1]) outFile = args[i+1];
+        }
+        try {
+          var goSrc = cToGo(srcContent);
+          var compiler = new SamGoCompiler();
+          var result = compiler.compile(goSrc, 'windows');
+          if (result.ok) {
+            AlpineFS.write('/workspace/' + outFile + '.exe', { type: 'file', content: result.output, binary: true });
+            return 'SamGo C Compiler\nCompiling ' + srcFile + '...\n\u2705 Built ' + outFile + '.exe (' + result.size + ' bytes, Windows PE x86-64)';
+          }
+          return '\u274c Compile error: ' + (result.error || 'unknown');
+        } catch(e) {
+          return '\u274c gcc error: ' + e.message;
+        }
       },
       curl: function() { var u = args.find(function(a) { return a.indexOf('http') === 0; }) || args[0]; if (!u) return 'curl: try \'curl <url>\''; if (u.indexOf('127.0.0.1:8080') !== -1 || u.indexOf('localhost:8080') !== -1) return '<h1>Hello from ' + (State.activeProject ? State.activeProject.name : 'app') + '!</h1>'; if (!State.networkPolicy.allowOutbound) return 'curl: (28) Connection timed out \u2014 outbound blocked by policy'; return 'HTTP/1.1 200 OK\nContent-Type: text/html\n\n<!DOCTYPE html><html><body>External site content</body></html>'; },
       wget: function() { return '\u2705 Downloaded: ' + (args[0] || 'file'); },

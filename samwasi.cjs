@@ -90,6 +90,8 @@ function WASIHost(opts) {
   this.args = opts.args || [];
   this.env = opts.env || {};
   this.exitCode = 0;
+    this.preopenedDirs = opts.preopenedDirs || { 3: '/' };
+    this.openFiles = {};
   this.stdout = '';
   this.stderr = '';
 }
@@ -454,10 +456,167 @@ WASIHost.prototype.getImports = function() {
         return WASIHost.ERRNO.SUCCESS;
       },
 
-      // sched_subscrib
-      // (not a real WASI function, but some runtimes need it)
+      // fd_pread(fd, iovs_ptr, iovs_len, offset, nread_ptr) -> errno
+      fd_pread: function(fd, iovsPtr, iovsLen, offset, nreadPtr) {
+        return self._fd_read(fd, iovsPtr, iovsLen, nreadPtr, offset);
+      },
+
+      // fd_pwrite(fd, iovs_ptr, iovs_len, offset, nwritten_ptr) -> errno
+      fd_pwrite: function(fd, iovsPtr, iovsLen, offset, nwrittenPtr) {
+        return self._fd_write(fd, iovsPtr, iovsLen, nwrittenPtr, offset);
+      },
+
+      // fd_filestat_set_times(fd, atim, mtim, fstflags) -> errno
+      fd_filestat_set_times: function(fd, atim, mtim, fstflags) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // path_readlink(dir_fd, path_ptr, path_len, buf_ptr, buf_len, nread_ptr) -> errno
+      path_readlink: function(dirFd, pathPtr, pathLen, bufPtr, bufLen, nreadPtr) {
+        var mem = getMemory(self.instance);
+        var view = new DataView(mem.buffer);
+        view.setUint32(nreadPtr, 0, true);
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // path_unlink_file(dir_fd, path_ptr, path_len) -> errno
+      path_unlink_file: function(dirFd, pathPtr, pathLen) {
+        var mem = getMemory(self.instance);
+        var path = readString(mem, pathPtr, pathLen);
+        var fullPath = self._resolvePath(dirFd, path);
+        if (self.fs.files[fullPath]) {
+          delete self.fs.files[fullPath];
+          return WASIHost.ERRNO.SUCCESS;
+        }
+        return WASIHost.ERRNO.NOENT;
+      },
+
+      // path_filestat_set_times(dir_fd, flags, path_ptr, path_len, atim, mtim, fstflags) -> errno
+      path_filestat_set_times: function(dirFd, flags, pathPtr, pathLen, atim, mtim, fstflags) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // sock_accept(fd, flags, fd_ptr) -> errno
+      sock_accept: function(fd, flags, fdPtr) {
+        return WASIHost.ERRNO.NOSYS;
+      },
+
+      // sock_shutdown(fd, how) -> errno
+      sock_shutdown: function(fd, how) {
+        return WASIHost.ERRNO.NOSYS;
+      },
+
+      // fd_fdstat_set_rights(fd, rights_base, rights_inheriting) -> errno
+      fd_fdstat_set_rights: function(fd, rightsBase, rightsInh) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // fd_renumber(fd, to_fd) -> errno
+      fd_renumber: function(fd, toFd) {
+        self.fds[toFd] = self.fds[fd];
+        delete self.fds[fd];
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // fd_advise(fd, offset, len, advice) -> errno
+      fd_advise: function(fd, offset, len, advice) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
+
+      // fd_fdadvise alias
+      fd_fdadvise: function(fd, offset, len, advice) {
+        return WASIHost.ERRNO.SUCCESS;
+      },
     }
   };
+};
+
+
+// Helper: resolve path relative to dir fd
+WASIHost.prototype._resolvePath = function(dirFd, path) {
+  if (path.charAt(0) === '/') return path;
+  // For preopened dirs, resolve relative to the dir path
+  var dir = this.preopenedDirs[dirFd];
+  if (dir) return dir + '/' + path;
+  return '/' + path;
+};
+
+// Helper: fd_read with optional offset (for pread)
+WASIHost.prototype._fd_read = function(fd, iovsPtr, iovsLen, nreadPtr, offset) {
+  var mem = getMemory(this.instance);
+  var view = new DataView(mem.buffer);
+  var file = this.fs.files['/dev/stdin'];
+  if (fd === 0 && file) {
+    var data = file.content || new Uint8Array(0);
+    var start = offset !== undefined ? offset : (file.offset || 0);
+    var totalRead = 0;
+    for (var i = 0; i < iovsLen; i++) {
+      var iovPtr = iovsPtr + i * 8;
+      var bufPtr = view.getUint32(iovPtr, true);
+      var bufLen = view.getUint32(iovPtr + 4, true);
+      var toRead = Math.min(bufLen, data.length - start - totalRead);
+      if (toRead <= 0) break;
+      new Uint8Array(mem.buffer, bufPtr, toRead).set(data.subarray(start + totalRead, start + totalRead + toRead));
+      totalRead += toRead;
+    }
+    if (offset === undefined) file.offset = (file.offset || 0) + totalRead;
+    view.setUint32(nreadPtr, totalRead, true);
+    return WASIHost.ERRNO.SUCCESS;
+  }
+  // Regular file read
+  var f = this.fs.files['/dev/fd/' + fd] || this.openFiles[fd];
+  if (f && f.content) {
+    var fdata = f.content;
+    var fstart = offset !== undefined ? offset : (f.offset || 0);
+    var totalRead = 0;
+    for (var i = 0; i < iovsLen; i++) {
+      var iovPtr = iovsPtr + i * 8;
+      var bufPtr = view.getUint32(iovPtr, true);
+      var bufLen = view.getUint32(iovPtr + 4, true);
+      var toRead = Math.min(bufLen, fdata.length - fstart - totalRead);
+      if (toRead <= 0) break;
+      new Uint8Array(mem.buffer, bufPtr, toRead).set(fdata.subarray(fstart + totalRead, fstart + totalRead + toRead));
+      totalRead += toRead;
+    }
+    if (offset === undefined) f.offset = (f.offset || 0) + totalRead;
+    view.setUint32(nreadPtr, totalRead, true);
+    return WASIHost.ERRNO.SUCCESS;
+  }
+  view.setUint32(nreadPtr, 0, true);
+  return WASIHost.ERRNO.SUCCESS;
+};
+
+// Helper: fd_write with optional offset (for pwrite)
+WASIHost.prototype._fd_write = function(fd, iovsPtr, iovsLen, nwrittenPtr, offset) {
+  var mem = getMemory(this.instance);
+  var view = new DataView(mem.buffer);
+  var totalWritten = 0;
+  for (var i = 0; i < iovsLen; i++) {
+    var iovPtr = iovsPtr + i * 8;
+    var bufPtr = view.getUint32(iovPtr, true);
+    var bufLen = view.getUint32(iovPtr + 4, true);
+    var buf = new Uint8Array(mem.buffer, bufPtr, bufLen);
+    var str = new TextDecoder().decode(buf);
+    if (fd === 1) this.stdout += str;
+    else if (fd === 2) this.stderr += str;
+    else {
+      // Write to file
+      var f = this.openFiles[fd];
+      if (f) {
+        if (!f.content) f.content = new Uint8Array(0);
+        var existing = f.content;
+        var start = offset !== undefined ? offset : (f.offset || existing.length);
+        var newContent = new Uint8Array(Math.max(existing.length, start + bufLen));
+        newContent.set(existing);
+        newContent.set(buf, start);
+        f.content = newContent;
+        if (offset === undefined) f.offset = start + bufLen;
+      }
+    }
+    totalWritten += bufLen;
+  }
+  view.setUint32(nwrittenPtr, totalWritten, true);
+  return WASIHost.ERRNO.SUCCESS;
 };
 
 // ═══════════════════════════════════════════════════════════════

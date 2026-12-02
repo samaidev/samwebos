@@ -263,10 +263,10 @@ SamGoCompiler.prototype.parseIf = function(p) {
   if (p.peek() && p.peek().value === 'else') {
     p.next();
     if (p.peek().value === 'if') {
-      els = [this.parseIf(p)];
+      var els = [this.parseIf(p)];
     } else {
       p.expect('op', '{');
-      els = [];
+      var els = [];
       while (!p.accept('op', '}')) els.push(this.parseStmt(p));
     }
   }
@@ -518,7 +518,7 @@ SamGoCompiler.prototype.collectPrintStatements = function(stmts, strings, string
             if (k > 0) newParts.push({ type: 'string', value: ' ' });
             newParts.push(parts[k]);
           }
-          parts = newParts;
+          var parts = newParts;
         }
         for (var m = 0; m < parts.length; m++) {
           code.push(parts[m]);
@@ -700,7 +700,7 @@ SamGoCompiler.prototype.buildPE = function(strings, code) {
   var hintNameStart = iatOffset2 + 32; // IAT (4 entries × 8 bytes) = 32
   
   // Rebuild rdata
-  rdataBytes = [];
+  var rdataBytes = [];
   // Import descriptor (20 bytes) — will fill RVAs later
   for (var x = 0; x < 20; x++) rdataBytes.push(0);
   // Null terminator (20 bytes)
@@ -727,7 +727,7 @@ SamGoCompiler.prototype.buildPE = function(strings, code) {
   
   // Now fill in import descriptor
   // OriginalFirstThunk → ILT RVA
-  dv2 = { buf: rdataBytes, setUint32: function(off, val, le) {
+  var dv2 = { buf: rdataBytes, setUint32: function(off, val, le) {
     this.buf[off] = val & 0xFF; this.buf[off+1] = (val>>8)&0xFF; this.buf[off+2] = (val>>16)&0xFF; this.buf[off+3] = (val>>24)&0xFF;
   }};
   dv2.setUint32(0, rdataRVA + iltOffset, true); // OriginalFirstThunk
@@ -745,19 +745,19 @@ SamGoCompiler.prototype.buildPE = function(strings, code) {
   // Null terminators for ILT and IAT (entry [3] already zero)
   
   // Recalculate rdata file offset
-  rdataFileOff = textFileOff + Math.ceil(textBytes.length / FILE_ALIGNMENT) * FILE_ALIGNMENT;
-  dataFileOff = rdataFileOff + Math.ceil(rdataBytes.length / FILE_ALIGNMENT) * FILE_ALIGNMENT;
-  totalSize = dataFileOff + Math.ceil(dataBytes.length / FILE_ALIGNMENT) * FILE_ALIGNMENT;
+  var rdataFileOff = textFileOff + Math.ceil(textBytes.length / FILE_ALIGNMENT) * FILE_ALIGNMENT;
+  var dataFileOff = rdataFileOff + Math.ceil(rdataBytes.length / FILE_ALIGNMENT) * FILE_ALIGNMENT;
+  var totalSize = dataFileOff + Math.ceil(dataBytes.length / FILE_ALIGNMENT) * FILE_ALIGNMENT;
   
   // Rebuild pe array with correct size
-  pe = new Uint8Array(totalSize);
-  dv = new DataView(pe.buffer);
+  var pe = new Uint8Array(totalSize);
+  var dv = new DataView(pe.buffer);
   
   // ── DOS Header ──
   pe[0] = 0x4D; pe[1] = 0x5A;
   dv.setUint32(60, 0x40, true); // e_lfanew
   
-  off = 0x40;
+  var off = 0x40;
   dv.setUint32(off, 0x00004550, true); off += 4;
   dv.setUint16(off, 0x8664, true); off += 2;
   dv.setUint16(off, 3, true); off += 2;
@@ -1153,7 +1153,7 @@ SamGoCompiler.prototype.generateELF = function(ast) {
   }
   
   // Build data bytes from code items (in order)
-  dataBytes = [];
+  var dataBytes = [];
   for (var i4 = 0; i4 < code.length; i4++) {
     if (code[i4]._outBytes) {
       for (var j3 = 0; j3 < code[i4]._outBytes.length; j3++) {

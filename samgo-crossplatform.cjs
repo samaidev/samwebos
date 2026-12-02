@@ -80,7 +80,7 @@ SamGoCompiler.prototype.generateMachO = function(ast) {
   B(0x0F); B(0x05); // syscall
   
   // Build data bytes
-  dataBytes = [];
+  var dataBytes = [];
   for (var i4 = 0; i4 < code.length; i4++) {
     if (code[i4]._outBytes) {
       for (var j3 = 0; j3 < code[i4]._outBytes.length; j3++) {
@@ -284,7 +284,7 @@ SamGoCompiler.prototype.generateWasm = function(ast) {
       var b = n & 0x7F;
       n >>= 7;
       if ((n === 0 && (b & 0x40) === 0) || (n === -1 && (b & 0x40) !== 0)) {
-        more = false;
+        var more = false;
       } else {
         b |= 0x80;
       }
@@ -319,7 +319,7 @@ SamGoCompiler.prototype.generateWasm = function(ast) {
   var typeContent = vec([
     [0x60, 0x00, 0x00], // type 0: () -> ()
   ]);
-  bytes = bytes.concat(section(1, typeContent));
+  var bytes = bytes.concat(section(1, typeContent));
   
   // ── Import Section (2) ──
   // Import: wasi_snapshot_preview1.fd_write(args, i32, i32, i32) -> i32
@@ -329,31 +329,31 @@ SamGoCompiler.prototype.generateWasm = function(ast) {
   // Actually fd_write has signature (i32,i32,i32,i32) -> i32
   // We need a separate type for it
   // Redo type section
-  bytes = bytes.slice(0, 8); // reset to just magic
+  var bytes = bytes.slice(0, 8); // reset to just magic
   
   // Type 0: () -> () for _start
   // Type 1: (i32 i32 i32 i32) -> i32 for fd_write
-  typeContent = vec([
+  var typeContent = vec([
     [0x60, 0x00, 0x00],                    // type 0: () -> ()
     [0x60, 0x04, 0x7F, 0x7F, 0x7F, 0x7F, 0x01, 0x7F] // type 1: (i32,i32,i32,i32) -> i32
   ]);
-  bytes = bytes.concat(section(1, typeContent));
+  var bytes = bytes.concat(section(1, typeContent));
   
   // Import fd_write
-  importContent = vec([
+  var importContent = vec([
     str("wasi_snapshot_preview1").concat(str("fd_write")).concat([0x00, 0x01]) // import func, type 1
   ]);
-  bytes = bytes.concat(section(2, importContent));
+  var bytes = bytes.concat(section(2, importContent));
   
   // ── Function Section (3) ──
   // Function 1 (index 1, after imported fd_write=0): _start, type 0
   var funcContent = vec([[0x00]]); // type index 0
-  bytes = bytes.concat(section(3, funcContent));
+  var bytes = bytes.concat(section(3, funcContent));
   
   // ── Memory Section (5) ──
   // 1 page (64KB) minimum
   var memContent = vec([[0x00, 0x01]]); // limits: min=1
-  bytes = bytes.concat(section(5, memContent));
+  var bytes = bytes.concat(section(5, memContent));
   
   // ── Export Section (7) ──
   // Export _start (func 1) and memory (mem 0)
@@ -361,7 +361,7 @@ SamGoCompiler.prototype.generateWasm = function(ast) {
     str("_start").concat([0x00]).concat(uleb(1)), // func export, index 1
     str("memory").concat([0x02]).concat(uleb(0))  // mem export, index 0
   ]);
-  bytes = bytes.concat(section(7, exportContent));
+  var bytes = bytes.concat(section(7, exportContent));
   
   // ── Data Section (11) ──
   // Write string data at memory offset 0
@@ -388,7 +388,7 @@ SamGoCompiler.prototype.generateWasm = function(ast) {
   var dataContent = vec([
     [0x00].concat(uleb(0)).concat(uleb(allData.length)).concat(allData) // active data, memory 0, offset 0
   ]);
-  bytes = bytes.concat(section(11, dataContent));
+  var bytes = bytes.concat(section(11, dataContent));
   
   // ── Code Section (10) ──
   // _start function body:
@@ -405,13 +405,13 @@ SamGoCompiler.prototype.generateWasm = function(ast) {
     
     // fd_write(1, iovecPtr, 1, nwrittenOffset)
     // Push args: fd=1, iovs_ptr=iovecPtr, iovs_len=1, nwritten_ptr=nwrittenOffset
-    funcBody = funcBody.concat([
+    var funcBody = funcBody.concat([
       0x41, 0x01,                     // i32.const 1 (stdout)
     ]);
-    funcBody = funcBody.concat([0x41]).concat(uleb(iovecPtr));  // i32.const iovecPtr
-    funcBody = funcBody.concat([0x41, 0x01]);                    // i32.const 1 (1 iovec)
-    funcBody = funcBody.concat([0x41]).concat(uleb(nwrittenOffset)); // i32.const nwrittenOffset
-    funcBody = funcBody.concat([0x10, 0x00]);  // call 0 (fd_write)
+    var funcBody = funcBody.concat([0x41]).concat(uleb(iovecPtr));  // i32.const iovecPtr
+    var funcBody = funcBody.concat([0x41, 0x01]);                    // i32.const 1 (1 iovec)
+    var funcBody = funcBody.concat([0x41]).concat(uleb(nwrittenOffset)); // i32.const nwrittenOffset
+    var funcBody = funcBody.concat([0x10, 0x00]);  // call 0 (fd_write)
     funcBody.push(0x1A);  // drop (ignore return value)
   }
   
@@ -423,7 +423,7 @@ SamGoCompiler.prototype.generateWasm = function(ast) {
   var bodyContent = vec([
     uleb(0).concat(funcBody) // 0 locals + code
   ]);
-  bytes = bytes.concat(section(10, bodyContent));
+  var bytes = bytes.concat(section(10, bodyContent));
   
   return new Uint8Array(bytes);
 };
@@ -468,7 +468,7 @@ SamGoCompiler.prototype.generateARM64ELF = function(ast) {
   
   // MOV immediate (32-bit): MOVZ x0, #imm16, lsl #shift
   function movz(rd, imm16, shift) {
-    shift = shift || 0;
+    var shift = shift || 0;
     var sf = 1; // 64-bit
     var opc = 0x10; // MOVZ
     var hw = shift / 16;
@@ -478,7 +478,7 @@ SamGoCompiler.prototype.generateARM64ELF = function(ast) {
   
   // MOVK: keep and insert 16-bit immediate
   function movk(rd, imm16, shift) {
-    shift = shift || 0;
+    var shift = shift || 0;
     var hw = shift / 16;
     var instr = (1 << 31) | (0x11 << 23) | (hw << 21) | (imm16 << 5) | rd;
     emit32(instr);
@@ -691,7 +691,7 @@ SamGoCompiler.prototype.generateARM64PE = function(ast) {
   }
   
   function movz(rd, imm16, shift) {
-    shift = shift || 0;
+    var shift = shift || 0;
     var hw = shift / 16;
     var instr = (1 << 31) | (0x10 << 23) | (hw << 21) | (imm16 << 5) | rd;
     emit32(instr);
@@ -777,7 +777,7 @@ SamGoCompiler.prototype.generateARM64PE = function(ast) {
   blr(9);
   
   // Build data bytes
-  dataBytes = [];
+  var dataBytes = [];
   for (var i4 = 0; i4 < code.length; i4++) {
     if (code[i4]._outBytes) {
       for (var j3 = 0; j3 < code[i4]._outBytes.length; j3++) {
@@ -796,7 +796,7 @@ SamGoCompiler.prototype.generateARM64PE = function(ast) {
   var dataRVA = rdataRVA + Math.ceil((dataBytes.length + 256) / SECTION_ALIGNMENT) * SECTION_ALIGNMENT;
   
   var headersSize = 0x40 + 4 + 20 + 0xF0 + 3 * 40;
-  headersSize = Math.ceil(headersSize / FILE_ALIGNMENT) * FILE_ALIGNMENT;
+  var headersSize = Math.ceil(headersSize / FILE_ALIGNMENT) * FILE_ALIGNMENT;
   
   // IAT and import directory
   var iatRVA = rdataRVA;
@@ -983,8 +983,8 @@ SamGoCompiler.prototype.generateARM64PE = function(ast) {
 // ═══════════════════════════════════════════════════════════════
 
 SamGoCompiler.prototype.compileMulti = function(source, goos, goarch) {
-  goos = goos || 'windows';
-  goarch = goarch || 'amd64';
+  var goos = goos || 'windows';
+  var goarch = goarch || 'amd64';
   
   var target = goos + '/' + goarch;
   
@@ -996,29 +996,29 @@ SamGoCompiler.prototype.compileMulti = function(source, goos, goarch) {
   
   switch (target) {
     case 'windows/amd64':
-      result = this.generatePE(ast);
+      var result = this.generatePE(ast);
       return { ok: true, output: result, format: 'pe', arch: 'amd64', size: result.length, ext: '.exe' };
     
     case 'windows/arm64':
-      result = this.generateARM64PE(ast);
+      var result = this.generateARM64PE(ast);
       return { ok: true, output: result, format: 'pe', arch: 'arm64', size: result.length, ext: '.exe' };
     
     case 'linux/amd64':
-      result = this.generateELF(ast);
+      var result = this.generateELF(ast);
       return { ok: true, output: result, format: 'elf', arch: 'amd64', size: result.length, ext: '' };
     
     case 'linux/arm64':
-      result = this.generateARM64ELF(ast);
+      var result = this.generateARM64ELF(ast);
       return { ok: true, output: result, format: 'elf', arch: 'arm64', size: result.length, ext: '' };
     
     case 'darwin/amd64':
     case 'darwin/arm64':
-      result = this.generateMachO(ast);
+      var result = this.generateMachO(ast);
       return { ok: true, output: result, format: 'mach-o', arch: goarch, size: result.length, ext: '' };
     
     case 'js/wasm':
     case 'wasip1/wasm':
-      result = this.generateWasm(ast);
+      var result = this.generateWasm(ast);
       return { ok: true, output: result, format: 'wasm', arch: 'wasm', size: result.length, ext: '.wasm' };
     
     default:

@@ -14458,6 +14458,360 @@ var AlpineFS = {
 // ═══════════════════════════════════════════════════════════════
 // End SamJS v3 Engines (see worker-src script block below)
 // ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════
+// SamWebOS Agent API — Programmatic interface for AI agents
+// ═══════════════════════════════════════════════════════════════
+// All methods return synchronous results except code execution (async).
+// Agents can call these via window.SamAPI.* from console or injected script.
+
+var SamAPI = {
+  // ── File System ──
+  fs: {
+    // Read file content (returns string or null)
+    read: function(path) {
+      var f = AlpineFS.read(path.charAt(0) === '/' ? path : AlpineFS.resolve(path));
+      if (!f) return null;
+      return typeof f === 'string' ? f : (f.content || '');
+    },
+    // Write file (creates parent dirs)
+    write: function(path, content) {
+      AlpineFS.write(path.charAt(0) === '/' ? path : '/workspace/' + path, { type: 'file', content: content });
+      return { ok: true, path: path, size: content.length };
+    },
+    // Append to file
+    append: function(path, content) {
+      var existing = this.read(path) || '';
+      this.write(path, existing + content);
+      return { ok: true, path: path, size: (existing + content).length };
+    },
+    // Delete file or directory
+    delete: function(path) {
+      AlpineFS.rm(path.charAt(0) === '/' ? path : AlpineFS.resolve(path));
+      return { ok: true };
+    },
+    // List directory contents
+    list: function(dir) {
+      dir = dir || '/workspace';
+      var items = AlpineFS.list(dir.charAt(0) === '/' ? dir : AlpineFS.resolve(dir));
+      return items.map(function(p) {
+        var name = p.split('/').pop();
+        var isDir = AlpineFS.isDir(p);
+        var f = AlpineFS.read(p);
+        return { name: name, path: p, type: isDir ? 'dir' : 'file', size: isDir ? 0 : (f ? (f.content || '').length : 0) };
+      });
+    },
+    // Check if path exists
+    exists: function(path) {
+      return AlpineFS.exists(path.charAt(0) === '/' ? path : AlpineFS.resolve(path));
+    },
+    // Create directory
+    mkdir: function(path) {
+      AlpineFS.mkdir(path.charAt(0) === '/' ? path : AlpineFS.resolve(path));
+      return { ok: true };
+    },
+    // Get file info
+    stat: function(path) {
+      var full = path.charAt(0) === '/' ? path : AlpineFS.resolve(path);
+      if (!AlpineFS.exists(full)) return null;
+      var f = AlpineFS.read(full);
+      return { path: full, type: AlpineFS.isDir(full) ? 'dir' : 'file', size: f ? (f.content || '').length : 0, binary: f ? !!f.binary : false };
+    },
+    // Copy file
+    copy: function(src, dst) {
+      var content = this.read(src);
+      if (content === null) return { ok: false, error: 'Source not found: ' + src };
+      this.write(dst, content);
+      return { ok: true, from: src, to: dst };
+    },
+    // Move/rename file
+    move: function(src, dst) {
+      var content = this.read(src);
+      if (content === null) return { ok: false, error: 'Source not found: ' + src };
+      this.write(dst, content);
+      this.delete(src);
+      return { ok: true, from: src, to: dst };
+    }
+  },
+
+  // ── Shell ──
+  shell: {
+    // Execute a shell command (sync commands return string, async return {__async,__promise})
+    exec: function(cmd) {
+      return Shell.exec(cmd);
+    },
+    // Execute and always return string (waits for async)
+    execSync: function(cmd) {
+      var result = Shell.exec(cmd);
+      if (result && result.__async && result.__promise) {
+        // Can't truly sync — return placeholder
+        return '[async command — use execAsync]';
+      }
+      return result;
+    },
+    // Execute async command (returns Promise<string>)
+    execAsync: function(cmd) {
+      var result = Shell.exec(cmd);
+      if (result && result.__async && result.__promise) {
+        return result.__promise;
+      }
+      return Promise.resolve(result);
+    },
+    // Get command history
+    history: function() {
+      return State.cmdHistory || [];
+    }
+  },
+
+  // ── Code Execution ──
+  code: {
+    // Run Python code (async, returns Promise<{ok, code, error, output}>)
+    runPython: function(code, stdin) {
+      return SamWorker.run('python', code, stdin).then(function(r) {
+        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: '' };
+      });
+    },
+    // Run Go code (async)
+    runGo: function(code, stdin) {
+      return SamWorker.run('go', code, stdin).then(function(r) {
+        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: '' };
+      });
+    },
+    // Run C/C++ code (async)
+    runCpp: function(code, stdin) {
+      return SamWorker.run('cpp', code, stdin).then(function(r) {
+        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: '' };
+      });
+    },
+    // Compile Go to binary (sync, returns {ok, size, format, path})
+    compileGo: function(code, goos, goarch) {
+      goos = goos || 'windows';
+      goarch = goarch || 'amd64';
+      try {
+        var compiler = new SamGoCompiler();
+        var result = compiler.compileMulti(code, goos, goarch);
+        if (result.ok) {
+          var ext = result.ext || '';
+          var name = 'output' + ext;
+          AlpineFS.write('/workspace/' + name, { type: 'file', content: result.output, binary: true });
+          return { ok: true, path: '/workspace/' + name, size: result.size, format: result.format, arch: result.arch };
+        }
+        return { ok: false, error: result.error };
+      } catch(e) {
+        return { ok: false, error: e.message };
+      }
+    },
+    // Stop currently running code
+    stop: function() {
+      SamWorker.stop();
+      return { ok: true };
+    },
+    // Check if code is running
+    isRunning: function() {
+      return SamWorker.isBusy();
+    }
+  },
+
+  // ── Git ──
+  git: {
+    // Execute git command (returns string)
+    exec: function(subCmd) {
+      var args = subCmd.split(/\s+/);
+      return Shell.exec('git ' + subCmd);
+    },
+    // Quick helpers
+    init: function() { return Shell.exec('git init'); },
+    add: function(files) { return Shell.exec('git add ' + (files || '.')); },
+    commit: function(msg) { return Shell.exec('git commit -m "' + msg + '"'); },
+    log: function() { return Shell.exec('git log'); },
+    status: function() { return Shell.exec('git status'); },
+    diff: function() { return Shell.exec('git diff'); },
+    branch: function(name) { return Shell.exec(name ? 'git branch ' + name : 'git branch'); },
+    checkout: function(name) { return Shell.exec('git checkout ' + name); },
+    merge: function(name) { return Shell.exec('git merge ' + name); },
+    stash: function() { return Shell.exec('git stash'); },
+    tag: function(name, msg) { return Shell.exec('git tag ' + (msg ? '-m "' + msg + '" ' : '') + (name || '')); }
+  },
+
+  // ── Network ──
+  net: {
+    // HTTP GET (async, returns Promise<{ok, status, body}>)
+    get: function(url, headers) {
+      return SamNet.curl(url, 'GET', headers || {}, null, {}).then(function(r) {
+        return { ok: !r.error, status: r.status || 0, body: r.text || '' };
+      });
+    },
+    // HTTP POST (async)
+    post: function(url, body, headers) {
+      var h = headers || {};
+      if (!h['Content-Type']) h['Content-Type'] = 'application/json';
+      return SamNet.curl(url, 'POST', h, body, {}).then(function(r) {
+        return { ok: !r.error, status: r.status || 0, body: r.text || '' };
+      });
+    },
+    // Download file (async, saves to /workspace/)
+    download: function(url, filename) {
+      return SamNet.wget(url, filename).then(function(r) {
+        return { ok: !r.error, message: r.text || '' };
+      });
+    },
+    // Get JSON from API (async)
+    getJSON: function(url) {
+      return SamNet.getJSON(url);
+    },
+    // POST JSON to API (async)
+    postJSON: function(url, data) {
+      return SamNet.postJSON(url, data);
+    }
+  },
+
+  // ── System ──
+  system: {
+    // Get OS info
+    info: function() {
+      return {
+        name: 'SamWebOS',
+        version: '2.0.0',
+        engines: { python: '3.12.1 (SamJS Py3 v2)', go: '1.21 (SamJS Go3)', cpp: '17 (SamJS Cpp3)' },
+        git: '2.43.0 (self-built, 35 commands)',
+        compiler: 'SamGo v2.0 (7 targets)',
+        network: 'real (fetch + CORS proxy)',
+        persistence: 'localStorage',
+        arch: 'wasm/js',
+        kernel: 'Alpine Linux 3.20 (virtual)'
+      };
+    },
+    // Get system state
+    state: function() {
+      return {
+        cwd: AlpineFS.cwd,
+        activeFile: State.activeFile || null,
+        networkEnabled: State.networkPolicy ? State.networkPolicy.allowOutbound : true,
+        workerBusy: SamWorker.isBusy(),
+        files: Object.keys(AlpineFS.fs).filter(function(k) { return k.indexOf('/workspace') === 0; }).length
+      };
+    },
+    // List all installed packages
+    packages: function() {
+      return ['python3 (SamJS Py3 v2)', 'go (SamJS Go3)', 'gcc/g++ (SamJS Cpp3)', 'git (self-built)', 'curl', 'wget', 'ping', 'samgo-compiler'];
+    }
+  },
+
+  // ── Project ──
+  project: {
+    // Create a new project with files
+    create: function(name, files) {
+      var dir = '/workspace/' + name;
+      AlpineFS.mkdir(dir);
+      if (files) {
+        Object.keys(files).forEach(function(fname) {
+          AlpineFS.write(dir + '/' + fname, { type: 'file', content: files[fname] });
+        });
+      }
+      return { ok: true, path: dir };
+    },
+    // Get project tree
+    tree: function(dir) {
+      dir = dir || '/workspace';
+      var result = [];
+      function walk(d, prefix) {
+        var items = AlpineFS.list(d);
+        for (var i = 0; i < items.length; i++) {
+          var name = items[i].split('/').pop();
+          if (name.indexOf('.git') === 0) continue;
+          var isDir = AlpineFS.isDir(items[i]);
+          result.push(prefix + name + (isDir ? '/' : ''));
+          if (isDir) walk(items[i], prefix + '  ');
+        }
+      }
+      walk(dir, '');
+      return result.join('\n');
+    },
+    // Export project as JSON
+    export: function(dir) {
+      dir = dir || '/workspace';
+      var result = {};
+      function walk(d) {
+        var items = AlpineFS.list(d);
+        for (var i = 0; i < items.length; i++) {
+          var name = items[i].split('/').pop();
+          if (name.indexOf('.git') === 0) continue;
+          if (AlpineFS.isDir(items[i])) {
+            walk(items[i]);
+          } else {
+            var f = AlpineFS.read(items[i]);
+            result[items[i]] = typeof f === 'string' ? f : (f ? f.content : '');
+          }
+        }
+      }
+      walk(dir);
+      return result;
+    },
+    // Import project from JSON
+    import: function(data, dir) {
+      dir = dir || '/workspace';
+      Object.keys(data).forEach(function(path) {
+        AlpineFS.write(path, { type: 'file', content: data[path] });
+      });
+      return { ok: true, files: Object.keys(data).length };
+    }
+  },
+
+  // ── Persistence ──
+  persist: {
+    // Save all files to localStorage
+    save: function() { AlpineFS.save(); return { ok: true }; },
+    // Clear all persisted data
+    clear: function() { AlpineFS.clearAll(); return { ok: true }; },
+    // Get storage usage
+    usage: function() {
+      try {
+        var fsSize = (localStorage.getItem('samwebos_fs_v1') || '').length;
+        var gitSize = (localStorage.getItem('samwebos_git_v1') || '').length;
+        return { files: fsSize, git: gitSize, total: fsSize + gitSize, totalKB: Math.round((fsSize + gitSize) / 1024) };
+      } catch(e) { return { error: e.message }; }
+    }
+  }
+};
+
+// ── PostMessage bridge for external agents ──
+// Agents can communicate with SamWebOS via postMessage API
+window.addEventListener('message', function(ev) {
+  var msg = ev.data;
+  if (!msg || !msg.type || msg.type !== 'samapi') return;
+  var id = msg.id;
+  var method = msg.method;  // e.g. "fs.read", "code.runPython", "shell.exec"
+  var args = msg.args || [];
+  
+  // Navigate to the method
+  var parts = method.split('.');
+  var obj = SamAPI;
+  for (var i = 0; i < parts.length - 1; i++) {
+    obj = obj[parts[i]];
+    if (!obj) break;
+  }
+  if (!obj || typeof obj[parts[parts.length - 1]] !== 'function') {
+    ev.source.postMessage({ type: 'samapi_response', id: id, error: 'Method not found: ' + method }, '*');
+    return;
+  }
+  
+  var fn = obj[parts[parts.length - 1]];
+  try {
+    var result = fn.apply(obj, args);
+    // Check if it's a Promise
+    if (result && typeof result.then === 'function') {
+      result.then(function(r) {
+        ev.source.postMessage({ type: 'samapi_response', id: id, result: r }, '*');
+      }).catch(function(e) {
+        ev.source.postMessage({ type: 'samapi_response', id: id, error: e.message }, '*');
+      });
+    } else {
+      ev.source.postMessage({ type: 'samapi_response', id: id, result: result }, '*');
+    }
+  } catch(e) {
+    ev.source.postMessage({ type: 'samapi_response', id: id, error: e.message }, '*');
+  }
+});
+
 // ── Shell ──
 var Shell = {
   exec: function(cmd) {

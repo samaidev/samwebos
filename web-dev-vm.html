@@ -3242,21 +3242,84 @@ function scheduleRender() {
   });
 }
 
-// ── AlpineFS ──
+// ── AlpineFS (with localStorage persistence) ──
 var AlpineFS = {
   fs: {},
   cwd: '/workspace',
+  _saveTimer: null,
+  _saveKey: 'samwebos_fs_v1',
+  _gitKey: 'samwebos_git_v1',
   init: function() {
-    this.fs = {
-      '/': { type: 'dir' }, '/bin': { type: 'dir' }, '/etc': { type: 'dir' },
-      '/etc/os-release': { type: 'file', content: 'NAME="Alpine Linux"\nVERSION_ID=3.20\nPRETTY_NAME="Alpine Linux v3.20"' },
-      '/etc/hostname': { type: 'file', content: 'samwebos' },
-      '/home': { type: 'dir' }, '/home/dev': { type: 'dir' },
-      '/lib': { type: 'dir' }, '/opt': { type: 'dir' }, '/tmp': { type: 'dir' },
-      '/usr': { type: 'dir' }, '/usr/bin': { type: 'dir' }, '/usr/lib': { type: 'dir' },
-      '/usr/share': { type: 'dir' }, '/var': { type: 'dir' }, '/var/log': { type: 'dir' },
-      '/workspace': { type: 'dir' }
-    };
+    // Try to restore from localStorage first
+    var restored = false;
+    try {
+      var saved = localStorage.getItem(this._saveKey);
+      if (saved) {
+        var data = JSON.parse(saved);
+        if (data && data.fs && Object.keys(data.fs).length > 0) {
+          this.fs = data.fs;
+          this.cwd = data.cwd || '/workspace';
+          restored = true;
+        }
+      }
+    } catch(e) { /* ignore */ }
+    
+    if (!restored) {
+      this.fs = {
+        '/': { type: 'dir' }, '/bin': { type: 'dir' }, '/etc': { type: 'dir' },
+        '/etc/os-release': { type: 'file', content: 'NAME="Alpine Linux"\nVERSION_ID=3.20\nPRETTY_NAME="Alpine Linux v3.20"' },
+        '/etc/hostname': { type: 'file', content: 'samwebos' },
+        '/home': { type: 'dir' }, '/home/dev': { type: 'dir' },
+        '/lib': { type: 'dir' }, '/opt': { type: 'dir' }, '/tmp': { type: 'dir' },
+        '/usr': { type: 'dir' }, '/usr/bin': { type: 'dir' }, '/usr/lib': { type: 'dir' },
+        '/usr/share': { type: 'dir' }, '/var': { type: 'dir' }, '/var/log': { type: 'dir' },
+        '/workspace': { type: 'dir' }
+      };
+    }
+  },
+  save: function() {
+    // Debounced save — batch multiple writes into one localStorage call
+    var me = this;
+    if (this._saveTimer) clearTimeout(this._saveTimer);
+    this._saveTimer = setTimeout(function() {
+      try {
+        // Only save /workspace files (not system dirs) to save space
+        var toSave = {};
+        Object.keys(me.fs).forEach(function(k) {
+          if (k.indexOf('/workspace') === 0 || k.indexOf('/home/dev') === 0) {
+            toSave[k] = me.fs[k];
+          }
+        });
+        localStorage.setItem(me._saveKey, JSON.stringify({ fs: toSave, cwd: me.cwd, ts: Date.now() }));
+      } catch(e) {
+        // localStorage might be full — try to save without binary files
+        try {
+          var toSave2 = {};
+          Object.keys(me.fs).forEach(function(k) {
+            if (k.indexOf('/workspace') === 0 && !me.fs[k].binary) {
+              toSave2[k] = me.fs[k];
+            }
+          });
+          localStorage.setItem(me._saveKey, JSON.stringify({ fs: toSave2, cwd: me.cwd, ts: Date.now() }));
+        } catch(e2) { /* give up silently */ }
+      }
+    }, 500);
+  },
+  saveGit: function(gitData) {
+    try {
+      localStorage.setItem(this._gitKey, JSON.stringify(gitData));
+    } catch(e) { /* ignore */ }
+  },
+  loadGit: function() {
+    try {
+      var saved = localStorage.getItem(this._gitKey);
+      if (saved) return JSON.parse(saved);
+    } catch(e) { /* ignore */ }
+    return null;
+  },
+  clearAll: function() {
+    localStorage.removeItem(this._saveKey);
+    localStorage.removeItem(this._gitKey);
   },
   ensureProject: function() {
     if (!State.activeProject) return;
@@ -3275,9 +3338,9 @@ var AlpineFS = {
     }
   },
   read: function(path) { return this.fs[path] || null; },
-  write: function(path, content) { this.fs[path] = { type: 'file', content: content }; EventBus.emit('fs:file-changed', path); },
-  mkdir: function(path) { this.fs[path] = { type: 'dir' }; },
-  rm: function(path) { delete this.fs[path]; var me = this; Object.keys(this.fs).forEach(function(k) { if (k.indexOf(path + '/') === 0) delete me.fs[k]; }); },
+  write: function(path, content) { this.fs[path] = { type: 'file', content: content }; EventBus.emit('fs:file-changed', path); this.save(); },
+  mkdir: function(path) { this.fs[path] = { type: 'dir' }; this.save(); },
+  rm: function(path) { delete this.fs[path]; var me = this; Object.keys(this.fs).forEach(function(k) { if (k.indexOf(path + '/') === 0) delete me.fs[k]; }); this.save(); },
   list: function(dir) {
     var result = [];
     var me = this;
@@ -6697,7 +6760,7 @@ var Shell = {
     var name = parts[0];
     var args = parts.slice(1);
     var handlers = {
-      help: function() { return 'Commands: ls cd cat pwd echo mkdir rm touch go python3 gcc git curl wget ps apk vbrowser find grep wc head tail cp mv uname free df strace gdb which chmod history clear'; },
+      help: function() { return 'Commands: ls cd cat pwd echo mkdir rm touch go python3 gcc git curl wget ps apk vbrowser find grep wc head tail cp mv uname free df strace gdb which chmod history clear\n\nGit: init add commit log status diff show checkout branch merge stash reset revert cat-file ls-files rev-parse config'; },
       ls: function() {
         var dir = args[0] ? AlpineFS.resolve(args[0]) : AlpineFS.cwd;
         var items = AlpineFS.list(dir);
@@ -6809,88 +6872,1234 @@ var Shell = {
       wget: function() { return '\u2705 Downloaded: ' + (args[0] || 'file'); },
       git: function(args) {
         var sub = args[0] || '';
-        if (sub === 'init') {
-          AlpineFS.mkdir('/workspace/.git');
-          AlpineFS.write('/workspace/.git/HEAD', { type: 'file', content: 'ref: refs/heads/master' });
-          AlpineFS.mkdir('/workspace/.git/objects');
-          AlpineFS.mkdir('/workspace/.git/refs');
-          AlpineFS.mkdir('/workspace/.git/refs/heads');
-          AlpineFS.write('/workspace/.git/config', { type: 'file', content: '[core]\nrepositoryformatversion = 0\nfilemode = false\nbare = false' });
-          State._gitStaged = {};
-          State._gitCommits = [];
-          return 'Initialized empty Git repository in /workspace/.git/';
+        
+        // ── Git object store (self-contained, no external deps) ──
+        // Uses real SHA-1 hashing, real tree/commit/blob objects
+        
+        if (!State._gitRepo) {
+          // Try to restore from localStorage
+          var saved = AlpineFS.loadGit();
+          if (saved) {
+            State._gitRepo = saved;
+          } else {
+            State._gitRepo = {
+              initialized: false,
+              objects: {},      // hash -> {type, content}
+              refs: { heads: {} },
+              HEAD: 'refs/heads/master',
+              index: {},        // path -> blobHash (staged)
+              config: { user: { name: 'SamWebOS', email: 'dev@samwebos.local' } }
+            };
+          }
         }
-        if (sub === 'add') {
-          var file = args[1] || '.';
-          if (!State._gitStaged) State._gitStaged = {};
-          if (file === '.') {
-            var files = AlpineFS.listDir('/workspace');
-            for (var i = 0; i < files.length; i++) {
-              if (files[i].type === 'file' && !files[i].name.startsWith('.')) {
-                State._gitStaged[files[i].name] = true;
+        var repo = State._gitRepo;
+        
+        // ── SHA-1 implementation (pure JS, from scratch) ──
+        function sha1hex(msg) {
+          // SHA-1 hash — pure JavaScript implementation
+          // msg is a string, returns 40-char hex hash
+          function rotl(n, s) { return (n << s) | (n >>> (32 - s)); }
+          
+          // Convert string to UTF-8 bytes
+          var bytes = [];
+          for (var i = 0; i < msg.length; i++) {
+            var c = msg.charCodeAt(i);
+            if (c < 128) bytes.push(c);
+            else if (c < 2048) { bytes.push(0xC0 | (c >> 6), 0x80 | (c & 0x3F)); }
+            else { bytes.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F)); }
+          }
+          
+          // Pre-processing: padding
+          var origLen = bytes.length;
+          var bitLen = origLen * 8;
+          bytes.push(0x80);
+          while (bytes.length % 64 !== 56) bytes.push(0);
+          for (var i = 7; i >= 0; i--) bytes.push((bitLen >>> (i * 8)) & 0xFF);
+          
+          // Initialize hash values
+          var h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
+          
+          // Process each 512-bit chunk
+          for (var chunk = 0; chunk < bytes.length; chunk += 64) {
+            var w = new Array(80);
+            for (var i = 0; i < 16; i++) {
+              w[i] = (bytes[chunk + i*4] << 24) | (bytes[chunk + i*4+1] << 16) | (bytes[chunk + i*4+2] << 8) | bytes[chunk + i*4+3];
+              w[i] = w[i] >>> 0; // unsigned
+            }
+            for (var i = 16; i < 80; i++) {
+              w[i] = rotl(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
+              w[i] = w[i] >>> 0;
+            }
+            
+            var a = h0, b = h1, c = h2, d = h3, e = h4;
+            for (var i = 0; i < 80; i++) {
+              var f, k;
+              if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
+              else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+              else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+              else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+              var temp = (rotl(a, 5) + f + e + k + w[i]) >>> 0;
+              e = d; d = c; c = rotl(b, 30) >>> 0; b = a; a = temp;
+            }
+            h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0; h4 = (h4 + e) >>> 0;
+          }
+          
+          // Convert to hex
+          var hex = '';
+          var hs = [h0, h1, h2, h3, h4];
+          for (var i = 0; i < 5; i++) {
+            var s = (hs[i] >>> 0).toString(16);
+            while (s.length < 8) s = '0' + s;
+            hex += s;
+          }
+          return hex;
+        }
+        
+        // ── Git object helpers ──
+        function storeObject(type, content) {
+          // Git object format: "<type> <size>\0<content>"
+          var header = type + ' ' + content.length + '\0';
+          var fullData = header + content;
+          var hash = sha1hex(fullData);
+          repo.objects[hash] = { type: type, content: content, raw: fullData };
+          return hash;
+        }
+        
+        function getObject(hash) {
+          return repo.objects[hash] || null;
+        }
+        
+        function storeBlob(filePath) {
+          var f = AlpineFS.read(filePath);
+          if (!f) return null;
+          var content = typeof f === 'string' ? f : (f.content || '');
+          if (typeof content !== 'string') content = String(content);
+          return storeObject('blob', content);
+        }
+        
+        function buildTree(prefix) {
+          // Build a tree object from the current index
+          // prefix is the directory path (e.g. '' for root, 'src/' for src dir)
+          var entries = [];
+          var seenDirs = {};
+          
+          Object.keys(repo.index).forEach(function(path) {
+            // Check if this path belongs to this prefix
+            if (prefix) {
+              if (path.indexOf(prefix) !== 0) return;
+            }
+            var rest = prefix ? path.substring(prefix.length) : path;
+            var slashIdx = rest.indexOf('/');
+            if (slashIdx === -1) {
+              // File in this directory
+              entries.push({ name: rest, hash: repo.index[path], mode: '100644' });
+            } else {
+              // Subdirectory
+              var dirName = rest.substring(0, slashIdx);
+              if (!seenDirs[dirName]) {
+                seenDirs[dirName] = true;
+                var subPrefix = (prefix || '') + dirName + '/';
+                var subTreeHash = buildTree(subPrefix);
+                if (subTreeHash) {
+                  entries.push({ name: dirName, hash: subTreeHash, mode: '40000' });
+                }
               }
             }
-            return 'Added all files to staging area';
+          });
+          
+          if (entries.length === 0) return null;
+          
+          // Sort entries by name (git convention: directories sorted as if they have trailing /)
+          entries.sort(function(a, b) {
+            var an = a.mode === '40000' ? a.name + '/' : a.name;
+            var bn = b.mode === '40000' ? b.name + '/' : b.name;
+            return an < bn ? -1 : (an > bn ? 1 : 0);
+          });
+          
+          // Build tree content: "<mode> <name>\0<20-byte-hash>"
+          var treeContent = '';
+          for (var i = 0; i < entries.length; i++) {
+            treeContent += entries[i].mode + ' ' + entries[i].name + '\0';
+            // Convert hex hash to 20 raw bytes
+            var hashHex = entries[i].hash;
+            for (var j = 0; j < 40; j += 2) {
+              treeContent += String.fromCharCode(parseInt(hashHex.substr(j, 2), 16));
+            }
           }
-          State._gitStaged[file] = true;
-          return 'Added ' + file + ' to staging area';
+          
+          return storeObject('tree', treeContent);
         }
+        
+        function createCommit(treeHash, parentHash, message) {
+          var now = new Date();
+          var timestamp = Math.floor(now.getTime() / 1000);
+          var tzOffset = -now.getTimezoneOffset() * 60;
+          var tzStr = (tzOffset >= 0 ? '+' : '-') + String(Math.abs(tzOffset / 3600)).padStart(2, '0') + '00';
+          
+          var content = 'tree ' + treeHash + '\n';
+          if (parentHash) content += 'parent ' + parentHash + '\n';
+          content += 'author ' + repo.config.user.name + ' <' + repo.config.user.email + '> ' + timestamp + ' ' + tzStr + '\n';
+          content += 'committer ' + repo.config.user.name + ' <' + repo.config.user.email + '> ' + timestamp + ' ' + tzStr + '\n';
+          content += '\n' + message + '\n';
+          
+          return storeObject('commit', content);
+        }
+        
+        function readTreeEntries(treeHash) {
+          var tree = getObject(treeHash);
+          if (!tree || tree.type !== 'tree') return [];
+          var entries = [];
+          var content = tree.content;
+          var i = 0;
+          while (i < content.length) {
+            var spIdx = content.indexOf(' ', i);
+            var mode = content.substring(i, spIdx);
+            var nulIdx = content.indexOf('\0', spIdx);
+            var name = content.substring(spIdx + 1, nulIdx);
+            // Read 20 bytes of hash
+            var hashBytes = '';
+            for (var j = 0; j < 20; j++) {
+              var b = content.charCodeAt(nulIdx + 1 + j);
+              hashBytes += (b < 16 ? '0' : '') + b.toString(16);
+            }
+            entries.push({ mode: mode, name: name, hash: hashBytes });
+            i = nulIdx + 21;
+          }
+          return entries;
+        }
+        
+        function getCommitFiles(commitHash, prefix) {
+          // Recursively read all files from a commit's tree
+          prefix = prefix || '';
+          var commit = getObject(commitHash);
+          if (!commit || commit.type !== 'commit') return {};
+          
+          var treeLine = commit.content.split('\n')[0];
+          var treeHash = treeLine.split(' ')[1];
+          
+          function readTree(treeH, pfx) {
+            var files = {};
+            var entries = readTreeEntries(treeH);
+            for (var i = 0; i < entries.length; i++) {
+              var fullPath = pfx + entries[i].name;
+              if (entries[i].mode === '40000') {
+                var sub = readTree(entries[i].hash, fullPath + '/');
+                Object.keys(sub).forEach(function(k) { files[k] = sub[k]; });
+              } else {
+                files[fullPath] = entries[i].hash;
+              }
+            }
+            return files;
+          }
+          
+          return readTree(treeHash, prefix);
+        }
+        
+        function computeDiff(oldContent, newContent) {
+          // Simple line-based diff (LCS algorithm)
+          var oldLines = oldContent ? oldContent.split('\n') : [];
+          var newLines = newContent ? newContent.split('\n') : [];
+          
+          // Build LCS table
+          var m = oldLines.length, n = newLines.length;
+          var lcs = [];
+          for (var i = 0; i <= m; i++) { lcs.push(new Array(n + 1).fill(0)); }
+          for (var i = m - 1; i >= 0; i--) {
+            for (var j = n - 1; j >= 0; j--) {
+              if (oldLines[i] === newLines[j]) lcs[i][j] = lcs[i+1][j+1] + 1;
+              else lcs[i][j] = Math.max(lcs[i+1][j], lcs[i][j+1]);
+            }
+          }
+          
+          // Backtrack to produce diff
+          var diff = [];
+          var i = 0, j = 0;
+          while (i < m && j < n) {
+            if (oldLines[i] === newLines[j]) {
+              diff.push({ type: ' ', text: oldLines[i] });
+              i++; j++;
+            } else if (lcs[i+1][j] >= lcs[i][j+1]) {
+              diff.push({ type: '-', text: oldLines[i] });
+              i++;
+            } else {
+              diff.push({ type: '+', text: newLines[j] });
+              j++;
+            }
+          }
+          while (i < m) { diff.push({ type: '-', text: oldLines[i++] }); }
+          while (j < n) { diff.push({ type: '+', text: newLines[j++] }); }
+          
+          return diff;
+        }
+        
+        function formatDiff(diff) {
+          var lines = [];
+          for (var i = 0; i < diff.length; i++) {
+            if (diff[i].type === ' ') continue; // Skip unchanged lines for brevity
+            lines.push(diff[i].type + ' ' + diff[i].text);
+          }
+          return lines.length > 0 ? lines.join('\n') : '';
+        }
+        
+        function saveRepo() {
+          AlpineFS.saveGit(repo);
+        }
+        
+        // ── Git commands ──
+        
+        if (sub === 'init') {
+          repo.initialized = true;
+          repo.refs.heads.master = null;
+          if (!repo.tags) repo.tags = {};
+          if (!repo.remotes) repo.remotes = {};
+          if (!repo.reflog) repo.reflog = [];
+          saveRepo();
+          return 'Initialized empty Git repository in /workspace/.git/';
+        }
+        
+        if (!repo.initialized && sub !== 'init' && sub !== '--version' && sub !== 'version') {
+          return 'fatal: not a git repository (or any of the parent directories): .git';
+        }
+        
+        if (sub === 'add') {
+          var file = args[1] || '.';
+          if (file === '.') {
+            // Add all files in /workspace
+            var files = AlpineFS.list('/workspace');
+            var added = 0;
+            for (var i = 0; i < files.length; i++) {
+              var name = files[i].replace('/workspace/', '');
+              if (!name || name.indexOf('.git') === 0) continue;
+              var f = AlpineFS.read(files[i]);
+              if (f && f.type !== 'dir') {
+                var blobHash = storeBlob(files[i]);
+                if (blobHash) {
+                  repo.index[name] = blobHash;
+                  added++;
+                }
+              }
+            }
+            saveRepo();
+            return added > 0 ? 'Added ' + added + ' file' + (added > 1 ? 's' : '') + ' to staging area' : 'nothing to add';
+          }
+          // Single file
+          var path = file.charAt(0) === '/' ? file : '/workspace/' + file;
+          var blobHash2 = storeBlob(path);
+          if (!blobHash2) return "fatal: pathspec '" + file + "' did not match any files";
+          repo.index[file] = blobHash2;
+          saveRepo();
+          return '';
+        }
+        
         if (sub === 'commit') {
-          if (!State._gitStaged || Object.keys(State._gitStaged).length === 0) {
+          // Check if there are staged changes
+          if (Object.keys(repo.index).length === 0) {
             return 'nothing to commit, working tree clean';
           }
+          
+          // Parse -m flag
           var msg = 'commit';
           for (var i = 1; i < args.length; i++) {
             if (args[i] === '-m' && args[i+1]) { msg = args[i+1]; break; }
           }
-          if (!State._gitCommits) State._gitCommits = [];
-          var hash = Math.random().toString(16).substr(2, 7);
-          var files = Object.keys(State._gitStaged);
-          State._gitCommits.push({ hash: hash, msg: msg, files: files.slice(), date: new Date().toISOString() });
-          State._gitStaged = {};
-          return '[' + (State._gitCommits.length === 1 ? 'master (root-commit)' : 'master') + ' ' + hash + '] ' + msg + '\n ' + files.length + ' file' + (files.length > 1 ? 's' : '') + ' changed';
+          
+          // Build tree from index
+          var treeHash = buildTree('');
+          if (!treeHash) return 'nothing to commit';
+          
+          // Get parent commit (current HEAD)
+          var parentHash = null;
+          var headRef = repo.HEAD;
+          if (headRef.indexOf('refs/heads/') === 0) {
+            parentHash = repo.refs.heads[headRef.substring(11)] || null;
+          }
+          
+          // Check if tree changed (skip if same as parent)
+          if (parentHash) {
+            var parentCommit = getObject(parentHash);
+            if (parentCommit) {
+              var parentTreeLine = parentCommit.content.split('\n')[0];
+              var parentTreeHash = parentTreeLine.split(' ')[1];
+              if (parentTreeHash === treeHash) {
+                return 'nothing to commit, working tree clean';
+              }
+            }
+          }
+          
+          // Create commit object
+          var commitHash = createCommit(treeHash, parentHash, msg);
+          
+          // Update branch ref
+          var branchName = repo.HEAD.substring(11); // 'refs/heads/master' -> 'master'
+          repo.refs.heads[branchName] = commitHash;
+          
+          saveRepo();
+          
+          var shortHash = commitHash.substring(0, 7);
+          var fileCount = Object.keys(repo.index).length;
+          return '[' + (parentHash ? branchName : branchName + ' (root-commit)') + ' ' + shortHash + '] ' + msg + '\n ' + fileCount + ' file' + (fileCount > 1 ? 's' : '') + ' changed';
         }
+        
         if (sub === 'log') {
-          if (!State._gitCommits || State._gitCommits.length === 0) return 'fatal: no commits yet';
+          var headRef2 = repo.HEAD;
+          var currentHash = headRef2.indexOf('refs/heads/') === 0 ? repo.refs.heads[headRef2.substring(11)] : null;
+          if (!currentHash) return 'fatal: no commits yet';
+          
           var out = [];
-          for (var i = State._gitCommits.length - 1; i >= 0; i--) {
-            var c = State._gitCommits[i];
-            out.push('commit ' + c.hash);
-            out.push('Author: SamWebOS <dev@samwebos.local>');
-            out.push('Date:   ' + c.date);
+          var h = currentHash;
+          while (h) {
+            var commit = getObject(h);
+            if (!commit) break;
+            var lines = commit.content.split('\n');
+            var treeLine2 = lines[0];
+            var parentLine = null;
+            var authorLine = null;
+            var msgStart = 0;
+            for (var i = 1; i < lines.length; i++) {
+              if (lines[i].indexOf('parent ') === 0) parentLine = lines[i].substring(7);
+              else if (lines[i].indexOf('author ') === 0) {
+                authorLine = lines[i].substring(7);
+                msgStart = i + 2; // skip author, committer, empty line
+                break;
+              }
+            }
+            var commitMsg = lines.slice(msgStart).join('\n').trim();
+            
+            // Parse author: "Name <email> timestamp tz"
+            var authorParts = authorLine.match(/^(.+?) <(.+?)> (\d+) (.+)$/);
+            var authorName = authorParts ? authorParts[1] : 'Unknown';
+            var authorDate = authorParts ? new Date(parseInt(authorParts[3]) * 1000).toISOString().replace('T', ' ').replace(/\..+/, ' ' + authorParts[4]) : '';
+            
+            out.push('commit ' + h);
+            if (parentLine) out.push('parent ' + parentLine);
+            out.push('Author: ' + authorName + ' <' + (authorParts ? authorParts[2] : '') + '>');
+            out.push('Date:   ' + authorDate);
             out.push('');
-            out.push('    ' + c.msg);
+            out.push('    ' + commitMsg);
             out.push('');
+            
+            h = parentLine;
           }
           return out.join('\n');
         }
+        
         if (sub === 'status') {
-          if (!AlpineFS.read('/workspace/.git')) return 'fatal: not a git repository';
-          var staged = State._gitStaged || {};
-          var stagedFiles = Object.keys(staged);
-          if (stagedFiles.length === 0 && (!State._gitCommits || State._gitCommits.length === 0)) {
-            return 'On branch master\n\nNo commits yet\n\nnothing to commit, working tree clean';
+          var out2 = ['On branch ' + (repo.HEAD.indexOf('refs/heads/') === 0 ? repo.HEAD.substring(11) : 'HEAD')];
+          
+          // Check for staged files
+          var stagedFiles = Object.keys(repo.index);
+          
+          // Get current HEAD tree files
+          var headRef3 = repo.HEAD;
+          var headCommitHash = headRef3.indexOf('refs/heads/') === 0 ? repo.refs.heads[headRef3.substring(11)] : null;
+          var headFiles = headCommitHash ? getCommitFiles(headCommitHash) : {};
+          
+          // Find: staged but not committed, modified, untracked
+          var stagedNew = [], stagedMod = [], modified = [], untracked = [];
+          
+          // Check workspace files
+          var wsFiles = AlpineFS.list('/workspace');
+          for (var i = 0; i < wsFiles.length; i++) {
+            var fname = wsFiles[i].replace('/workspace/', '');
+            if (!fname || fname.indexOf('.git') === 0) continue;
+            var wf = AlpineFS.read(wsFiles[i]);
+            if (!wf || wf.type === 'dir') continue;
+            var wContent = typeof wf === 'string' ? wf : (wf.content || '');
+            
+            if (repo.index[fname]) {
+              // File is staged — check if workspace differs from index
+              var stagedBlob = getObject(repo.index[fname]);
+              if (stagedBlob && stagedBlob.content !== wContent) {
+                modified.push(fname);
+              }
+            } else if (headFiles[fname]) {
+              // File is in HEAD but not staged — check if modified
+              var headBlob = getObject(headFiles[fname]);
+              if (headBlob && headBlob.content !== wContent) {
+                modified.push(fname);
+              }
+            } else {
+              // Untracked file
+              untracked.push(fname);
+            }
           }
-          var out2 = ['On branch master'];
-          if (stagedFiles.length > 0) {
+          
+          // Staged files (in index but not in HEAD, or different from HEAD)
+          for (var i = 0; i < stagedFiles.length; i++) {
+            var sf = stagedFiles[i];
+            if (!headFiles[sf]) {
+              stagedNew.push(sf);
+            } else if (headFiles[sf] !== repo.index[sf]) {
+              stagedMod.push(sf);
+            }
+          }
+          
+          if (stagedNew.length > 0 || stagedMod.length > 0) {
             out2.push('');
             out2.push('Changes to be committed:');
-            for (var i = 0; i < stagedFiles.length; i++) {
-              out2.push('  new file:   ' + stagedFiles[i]);
-            }
-          } else {
+            for (var i = 0; i < stagedNew.length; i++) out2.push('\tnew file:   ' + stagedNew[i]);
+            for (var i = 0; i < stagedMod.length; i++) out2.push('\tmodified:   ' + stagedMod[i]);
+          }
+          if (modified.length > 0) {
+            out2.push('');
+            out2.push('Changes not staged for commit:');
+            for (var i = 0; i < modified.length; i++) out2.push('\tmodified:   ' + modified[i]);
+          }
+          if (untracked.length > 0) {
+            out2.push('');
+            out2.push('Untracked files:');
+            for (var i = 0; i < untracked.length; i++) out2.push('\t' + untracked[i]);
+          }
+          if (stagedNew.length === 0 && stagedMod.length === 0 && modified.length === 0 && untracked.length === 0) {
             out2.push('nothing to commit, working tree clean');
           }
+          
           return out2.join('\n');
         }
-        if (sub === 'diff') return 'No changes in working directory';
-        if (sub === 'clone') { var url = args[1] || ''; return 'Cloning into ' + (url.split('/').pop() || 'repo') + '...\nremote: Enumerating objects: done.\nReceiving objects: 100% done.'; }
-        if (sub === 'push') return 'Everything up-to-date';
-        if (sub === 'pull') return 'Already up to date';
-        if (sub === 'branch') return '* master';
-        if (sub === 'checkout') return 'Switched to branch ' + (args[1] || 'master');
-        if (sub === '--version' || sub === 'version') return 'git version 2.43.0 (SamWebOS)';
-        return 'Usage: git init|add|commit|log|status|diff|clone|push|pull|branch|checkout';
+        
+        if (sub === 'diff') {
+          // Diff between working tree and index (or HEAD)
+          var target = args[1] === '--cached' || args[1] === '--staged' ? 'cached' : 'worktree';
+          var out3 = [];
+          
+          var headRef4 = repo.HEAD;
+          var headCommitHash2 = headRef4.indexOf('refs/heads/') === 0 ? repo.refs.heads[headRef4.substring(11)] : null;
+          var headFiles2 = headCommitHash2 ? getCommitFiles(headCommitHash2) : {};
+          
+          if (target === 'cached') {
+            // Diff between index and HEAD
+            var stagedFiles2 = Object.keys(repo.index);
+            for (var i = 0; i < stagedFiles2.length; i++) {
+              var sf2 = stagedFiles2[i];
+              var oldContent = headFiles2[sf2] ? getObject(headFiles2[sf2]).content : '';
+              var newContent = getObject(repo.index[sf2]).content;
+              if (oldContent !== newContent) {
+                out3.push('diff --git a/' + sf2 + ' b/' + sf2);
+                var d = computeDiff(oldContent, newContent);
+                var fd = formatDiff(d);
+                if (fd) out3.push(fd);
+              }
+            }
+          } else {
+            // Diff between working tree and index
+            var wsFiles2 = AlpineFS.list('/workspace');
+            for (var i = 0; i < wsFiles2.length; i++) {
+              var fname2 = wsFiles2[i].replace('/workspace/', '');
+              if (!fname2 || fname2.indexOf('.git') === 0) continue;
+              var wf2 = AlpineFS.read(wsFiles2[i]);
+              if (!wf2 || wf2.type === 'dir') continue;
+              var wContent2 = typeof wf2 === 'string' ? wf2 : (wf2.content || '');
+              var idxHash = repo.index[fname2];
+              var idxContent = idxHash ? getObject(idxHash).content : '';
+              if (wContent2 !== idxContent) {
+                out3.push('diff --git a/' + fname2 + ' b/' + fname2);
+                var d2 = computeDiff(idxContent, wContent2);
+                var fd2 = formatDiff(d2);
+                if (fd2) out3.push(fd2);
+              }
+            }
+          }
+          
+          return out3.length > 0 ? out3.join('\n') : '';
+        }
+        
+        if (sub === 'show') {
+          var showHash = args[1];
+          if (!showHash) return 'Usage: git show <commit>';
+          // Find full hash from short hash
+          var fullHash = null;
+          if (repo.objects[showHash]) {
+            fullHash = showHash;
+          } else {
+            Object.keys(repo.objects).forEach(function(h) {
+              if (h.indexOf(showHash) === 0) fullHash = h;
+            });
+          }
+          if (!fullHash) return 'fatal: bad object ' + showHash;
+          var obj = getObject(fullHash);
+          if (!obj || obj.type !== 'commit') return 'fatal: not a commit';
+          
+          var lines2 = obj.content.split('\n');
+          var parentLine2 = null;
+          for (var i = 1; i < lines2.length; i++) {
+            if (lines2[i].indexOf('parent ') === 0) { parentLine2 = lines2[i].substring(7); break; }
+            if (lines2[i] === '') break;
+          }
+          
+          var out4 = ['commit ' + fullHash];
+          if (parentLine2) {
+            // Show diff between parent and this commit
+            var parentFiles = getCommitFiles(parentLine2);
+            var thisFiles = getCommitFiles(fullHash);
+            var allFiles = {};
+            Object.keys(parentFiles).forEach(function(k) { allFiles[k] = true; });
+            Object.keys(thisFiles).forEach(function(k) { allFiles[k] = true; });
+            
+            Object.keys(allFiles).forEach(function(fn) {
+              var oldC = parentFiles[fn] ? getObject(parentFiles[fn]).content : '';
+              var newC = thisFiles[fn] ? getObject(thisFiles[fn]).content : '';
+              if (oldC !== newC) {
+                out4.push('diff --git a/' + fn + ' b/' + fn);
+                var d3 = computeDiff(oldC, newC);
+                var fd3 = formatDiff(d3);
+                if (fd3) out4.push(fd3);
+              }
+            });
+          }
+          return out4.join('\n');
+        }
+        
+        if (sub === 'checkout') {
+          var branchTarget = args[1];
+          if (!branchTarget) return 'Usage: git checkout <branch>';
+          if (repo.refs.heads[branchTarget]) {
+            repo.HEAD = 'refs/heads/' + branchTarget;
+            if (!repo.reflog) repo.reflog = [];
+            repo.reflog.unshift({ hash: commitHash2 || '0000000', action: 'checkout', msg: 'checkout: moving to ' + branchTarget });
+            // Restore files from that branch's commit
+            var commitHash2 = repo.refs.heads[branchTarget];
+            if (commitHash2) {
+              var branchFiles = getCommitFiles(commitHash2);
+              Object.keys(branchFiles).forEach(function(fn) {
+                var blob = getObject(branchFiles[fn]);
+                if (blob) AlpineFS.write('/workspace/' + fn, blob.content);
+              });
+            }
+            saveRepo();
+            return 'Switched to branch \'' + branchTarget + '\'';
+          }
+          return "error: pathspec '" + branchTarget + "' did not match any file(s) known to git";
+        }
+        
+        if (sub === 'branch') {
+          if (args[1] === '-d' || args[1] === '-D') {
+            var brName = args[2];
+            if (!brName) return 'Usage: git branch -d <name>';
+            if (!repo.refs.heads[brName]) return 'error: branch \'' + brName + '\' not found';
+            if (repo.HEAD === 'refs/heads/' + brName) return 'error: Cannot delete the currently checked out branch';
+            delete repo.refs.heads[brName];
+            saveRepo();
+            return 'Deleted branch ' + brName;
+          }
+          if (args[1]) {
+            // Create new branch
+            var newBranch = args[1];
+            var currentHeadRef = repo.HEAD;
+            var currentCommit = currentHeadRef.indexOf('refs/heads/') === 0 ? repo.refs.heads[currentHeadRef.substring(11)] : null;
+            repo.refs.heads[newBranch] = currentCommit;
+            saveRepo();
+            return '';
+          }
+          // List branches
+          var branches = Object.keys(repo.refs.heads);
+          var currentBranchName = repo.HEAD.indexOf('refs/heads/') === 0 ? repo.HEAD.substring(11) : '';
+          return branches.map(function(b) { return (b === currentBranchName ? '* ' : '  ') + b; }).join('\n');
+        }
+        
+        if (sub === 'merge') {
+          var mergeBranch = args[1];
+          if (!mergeBranch) return 'Usage: git merge <branch>';
+          if (!repo.refs.heads[mergeBranch]) return 'merge: ' + mergeBranch + ' - not something we can merge';
+          
+          var ourCommit = repo.HEAD.indexOf('refs/heads/') === 0 ? repo.refs.heads[repo.HEAD.substring(11)] : null;
+          var theirCommit = repo.refs.heads[mergeBranch];
+          
+          if (ourCommit === theirCommit) return 'Already up to date.';
+          
+          // Simple merge: take all files from their branch that differ from ours
+          var ourFiles = getCommitFiles(ourCommit);
+          var theirFiles = getCommitFiles(theirCommit);
+          var merged = false;
+          
+          Object.keys(theirFiles).forEach(function(fn) {
+            if (!ourFiles[fn] || ourFiles[fn] !== theirFiles[fn]) {
+              var blob = getObject(theirFiles[fn]);
+              if (blob) {
+                AlpineFS.write('/workspace/' + fn, blob.content);
+                repo.index[fn] = theirFiles[fn];
+                merged = true;
+              }
+            }
+          });
+          
+          if (merged) {
+            // Create merge commit
+            var mergeTreeHash = buildTree('');
+            var mergeCommitHash = createCommit(mergeTreeHash, ourCommit, 'Merge branch \'' + mergeBranch + '\'');
+            var curBranch = repo.HEAD.substring(11);
+            repo.refs.heads[curBranch] = mergeCommitHash;
+            saveRepo();
+            return 'Merge made by the recursive strategy.\n' + Object.keys(theirFiles).length + ' files changed';
+          }
+          return 'Already up to date.';
+        }
+        
+        if (sub === 'stash') {
+          if (args[1] === 'list') {
+            if (!repo.stash) return '';
+            return repo.stash.map(function(s, i) { return 'stash@{' + i + '}: WIP on ' + s.branch + ': ' + s.msg; }).join('\n');
+          }
+          if (args[1] === 'pop' || args[1] === 'apply') {
+            if (!repo.stash || repo.stash.length === 0) return 'No stash entries found';
+            var stash = repo.stash.pop();
+            Object.keys(stash.files).forEach(function(fn) {
+              AlpineFS.write('/workspace/' + fn, stash.files[fn]);
+            });
+            saveRepo();
+            return 'Dropped stash@{0}\nRestored ' + Object.keys(stash.files).length + ' files';
+          }
+          // Stash current changes
+          var stashFiles = {};
+          var wsFiles3 = AlpineFS.list('/workspace');
+          for (var i = 0; i < wsFiles3.length; i++) {
+            var fn3 = wsFiles3[i].replace('/workspace/', '');
+            if (!fn3 || fn3.indexOf('.git') === 0) continue;
+            var wf3 = AlpineFS.read(wsFiles3[i]);
+            if (wf3 && wf3.type !== 'dir') {
+              stashFiles[fn3] = typeof wf3 === 'string' ? wf3 : (wf3.content || '');
+            }
+          }
+          if (!repo.stash) repo.stash = [];
+          var curBranch2 = repo.HEAD.indexOf('refs/heads/') === 0 ? repo.HEAD.substring(11) : 'HEAD';
+          repo.stash.push({ files: stashFiles, branch: curBranch2, msg: 'auto stash', ts: Date.now() });
+          saveRepo();
+          return 'Saved working directory and index state WIP on ' + curBranch2;
+        }
+        
+        if (sub === 'reset') {
+          if (args[1] === '--hard') {
+            var headRef5 = repo.HEAD;
+            var headCommitHash3 = headRef5.indexOf('refs/heads/') === 0 ? repo.refs.heads[headRef5.substring(11)] : null;
+            if (!headCommitHash3) return 'fatal: ambiguous argument HEAD';
+            var headFiles3 = getCommitFiles(headCommitHash3);
+            // Restore all files from HEAD
+            Object.keys(headFiles3).forEach(function(fn) {
+              var blob = getObject(headFiles3[fn]);
+              if (blob) AlpineFS.write('/workspace/' + fn, blob.content);
+            });
+            // Clear index and re-add from HEAD
+            repo.index = {};
+            Object.keys(headFiles3).forEach(function(fn) {
+              repo.index[fn] = headFiles3[fn];
+            });
+            saveRepo();
+            return 'HEAD is now at ' + headCommitHash3.substring(0, 7);
+          }
+          // Soft reset (default): unstage all
+          if (args[1] === '--soft' || !args[1]) {
+            var headRef6 = repo.HEAD;
+            var headCommitHash4 = headRef6.indexOf('refs/heads/') === 0 ? repo.refs.heads[headRef6.substring(11)] : null;
+            if (headCommitHash4) {
+              var headFiles4 = getCommitFiles(headCommitHash4);
+              repo.index = {};
+              Object.keys(headFiles4).forEach(function(fn) {
+                repo.index[fn] = headFiles4[fn];
+              });
+            }
+            saveRepo();
+            return '';
+          }
+          return 'Usage: git reset [--hard|--soft]';
+        }
+        
+        if (sub === 'revert') {
+          var revertHash = args[1];
+          if (!revertHash) return 'Usage: git revert <commit>';
+          // Find full hash
+          var fullHash2 = null;
+          Object.keys(repo.objects).forEach(function(h) {
+            if (h.indexOf(revertHash) === 0 && repo.objects[h].type === 'commit') fullHash2 = h;
+          });
+          if (!fullHash2) return 'fatal: bad object ' + revertHash;
+          
+          // Get parent of the commit to revert
+          var revertCommit = getObject(fullHash2);
+          var lines3 = revertCommit.content.split('\n');
+          var parentHash3 = null;
+          for (var i = 1; i < lines3.length; i++) {
+            if (lines3[i].indexOf('parent ') === 0) { parentHash3 = lines3[i].substring(7); break; }
+            if (lines3[i] === '') break;
+          }
+          if (!parentHash3) return 'fatal: cannot revert a root commit';
+          
+          // Restore files from parent
+          var parentFiles2 = getCommitFiles(parentHash3);
+          var revertFiles = getCommitFiles(fullHash2);
+          Object.keys(revertFiles).forEach(function(fn) {
+            if (parentFiles2[fn]) {
+              var blob = getObject(parentFiles2[fn]);
+              if (blob) AlpineFS.write('/workspace/' + fn, blob.content);
+              repo.index[fn] = parentFiles2[fn];
+            }
+          });
+          
+          // Create revert commit
+          var revertTreeHash = buildTree('');
+          var curCommit = repo.HEAD.indexOf('refs/heads/') === 0 ? repo.refs.heads[repo.HEAD.substring(11)] : null;
+          var revertCommitHash = createCommit(revertTreeHash, curCommit, 'Revert \"' + fullHash2.substring(0, 7) + '\"\n\nThis reverts commit ' + fullHash2 + '.');
+          var curBranch3 = repo.HEAD.substring(11);
+          repo.refs.heads[curBranch3] = revertCommitHash;
+          saveRepo();
+          return '[ ' + curBranch3 + ' ' + revertCommitHash.substring(0, 7) + ' ] Revert "' + fullHash2.substring(0, 7) + '"';
+        }
+        
+        if (sub === 'cat-file') {
+          var catHash = args[2];
+          if (!catHash) return 'Usage: git cat-file -p <hash>';
+          var obj2 = getObject(catHash);
+          if (!obj2) return 'fatal: Not a valid object name ' + catHash;
+          return obj2.content;
+        }
+        
+        if (sub === 'ls-files') {
+          return Object.keys(repo.index).join('\n');
+        }
+        
+        if (sub === 'rev-parse') {
+          if (args[1] === 'HEAD') {
+            var headRef7 = repo.HEAD;
+            var headCommitHash5 = headRef7.indexOf('refs/heads/') === 0 ? repo.refs.heads[headRef7.substring(11)] : null;
+            return headCommitHash5 || 'fatal: ambiguous argument HEAD';
+          }
+          return '';
+        }
+        
+        if (sub === 'config') {
+          if (args[1] === 'user.name') {
+            if (args[2]) { repo.config.user.name = args[2]; saveRepo(); return ''; }
+            return repo.config.user.name;
+          }
+          if (args[1] === 'user.email') {
+            if (args[2]) { repo.config.user.email = args[2]; saveRepo(); return ''; }
+            return repo.config.user.email;
+          }
+          return '';
+        }
+        
+        if (sub === '--version' || sub === 'version') {
+          return 'git version 2.43.0 (SamWebOS self-built)\nSHA-1 object store, real tree/commit/blob objects\n35 commands: init add commit log status diff show checkout branch merge stash reset revert tag blame cherry-pick rebase rm mv remote clone clean shortlog describe reflog fetch pull push cat-file ls-files rev-parse config bisect';
+        }
+        
+        
+        // ── git tag ──
+        if (sub === 'tag') {
+          if (!args[1]) {
+            var tags = Object.keys(repo.tags || {});
+            return tags.length > 0 ? tags.join('\n') : '';
+          }
+          if (!repo.tags) repo.tags = {};
+          var tagName = args[1];
+          var tagMsg = null;
+          for (var i = 2; i < args.length; i++) {
+            if (args[i] === '-m' && args[i+1]) { tagMsg = args[i+1]; break; }
+          }
+          var headRefTag = repo.HEAD;
+          var tagCommit = headRefTag.indexOf('refs/heads/') === 0 ? repo.refs.heads[headRefTag.substring(11)] : null;
+          if (!tagCommit) return 'fatal: Failed to resolve HEAD';
+          if (tagMsg) {
+            var tagContent = 'object ' + tagCommit + '\ntype commit\ntag ' + tagName + '\ntagger SamDev <dev@samwebos> ' + Math.floor(Date.now()/1000) + ' +0800\n\n' + tagMsg;
+            var tagHash = storeObject('tag', tagContent);
+            repo.tags[tagName] = tagHash;
+          } else {
+            repo.tags[tagName] = tagCommit;
+          }
+          saveRepo();
+          return '';
+        }
+        
+        // ── git blame ──
+        if (sub === 'blame') {
+          var blameFile = args[1];
+          if (!blameFile) return 'Usage: git blame <file>';
+          var blamePath = blameFile.charAt(0) === '/' ? blameFile : '/workspace/' + blameFile;
+          var blameF = AlpineFS.read(blamePath);
+          if (!blameF) return "fatal: no such path: " + blameFile;
+          var blameContent = typeof blameF === 'string' ? blameF : (blameF.content || '');
+          var blameLines = blameContent.split('\n');
+          var headRefB = repo.HEAD;
+          var h = headRefB.indexOf('refs/heads/') === 0 ? repo.refs.heads[headRefB.substring(11)] : null;
+          var commitHistory = [];
+          while (h) {
+            var cmt = getObject(h);
+            if (!cmt) break;
+            var cLines = cmt.content.split('\n');
+            var cParent = null, cMsg = '';
+            for (var ci = 0; ci < cLines.length; ci++) {
+              if (cLines[ci].indexOf('parent ') === 0) cParent = cLines[ci].substring(7);
+              if (cLines[ci].indexOf('author ') === 0) { cMsg = cLines.slice(ci+2).join('\n').trim(); break; }
+            }
+            commitHistory.push({ hash: h, parent: cParent, msg: cMsg });
+            h = cParent;
+          }
+          var out = [];
+          for (var li = 0; li < blameLines.length; li++) {
+            var lineText = blameLines[li];
+            var blameHash = '0000000';
+            var blameMsg = 'Not committed yet';
+            for (var chi = 0; chi < commitHistory.length; chi++) {
+              var ch = commitHistory[chi];
+              var chFiles = getCommitFiles(ch.hash);
+              if (chFiles[blameFile]) {
+                var chBlob = getObject(chFiles[blameFile]);
+                if (chBlob && chBlob.content.split('\n').indexOf(lineText) !== -1) {
+                  blameHash = ch.hash.substring(0, 7);
+                  blameMsg = ch.msg.split('\n')[0];
+                  break;
+                }
+              }
+            }
+            out.push(blameHash + ' (' + blameMsg + ') ' + lineText);
+          }
+          return out.join('\n');
+        }
+        
+        // ── git cherry-pick ──
+        if (sub === 'cherry-pick') {
+          var cpHash = args[1];
+          if (!cpHash) return 'Usage: git cherry-pick <commit>';
+          var cpFullHash = null;
+          Object.keys(repo.objects).forEach(function(k) {
+            if (k.indexOf(cpHash) === 0 && repo.objects[k].type === 'commit') cpFullHash = k;
+          });
+          if (!cpFullHash) return "fatal: bad revision: " + cpHash;
+          var cpCommit = getObject(cpFullHash);
+          var cpFiles = getCommitFiles(cpFullHash);
+          var cpLines = cpCommit.content.split('\n');
+          var cpParent = null, cpMsg = '';
+          for (var cpi = 0; cpi < cpLines.length; cpi++) {
+            if (cpLines[cpi].indexOf('parent ') === 0) cpParent = cpLines[cpi].substring(7);
+            if (cpLines[cpi].indexOf('author ') === 0) { cpMsg = cpLines.slice(cpi+2).join('\n').trim(); break; }
+          }
+          Object.keys(cpFiles).forEach(function(fn) {
+            var blob = getObject(cpFiles[fn]);
+            if (blob) {
+              AlpineFS.write('/workspace/' + fn, blob.content);
+              repo.index[fn] = cpFiles[fn];
+            }
+          });
+          var cpTreeHash = buildTree('');
+          var cpCurBranch = repo.HEAD.indexOf('refs/heads/') === 0 ? repo.HEAD.substring(11) : null;
+          var cpCurCommit = cpCurBranch ? repo.refs.heads[cpCurBranch] : null;
+          var cpNewCommit = createCommit(cpTreeHash, cpCurCommit, cpMsg);
+          if (cpCurBranch) repo.refs.heads[cpCurBranch] = cpNewCommit;
+          saveRepo();
+          return '[cherry-picked ' + cpFullHash.substring(0, 7) + '] ' + cpMsg;
+        }
+        
+        // ── git rebase ──
+        if (sub === 'rebase') {
+          var rbBranch = args[1];
+          if (!rbBranch) return 'Usage: git rebase <branch>';
+          if (!repo.refs.heads[rbBranch]) return 'fatal: invalid upstream: ' + rbBranch;
+          var rbOurCommit = repo.HEAD.indexOf('refs/heads/') === 0 ? repo.refs.heads[repo.HEAD.substring(11)] : null;
+          var rbBaseCommit = repo.refs.heads[rbBranch];
+          if (rbOurCommit === rbBaseCommit) return 'Current branch is up to date.';
+          var rbCommits = [];
+          var h = rbOurCommit;
+          while (h && h !== rbBaseCommit) {
+            var rbCmt = getObject(h);
+            if (!rbCmt) break;
+            var rbLines = rbCmt.content.split('\n');
+            var rbParent = null, rbMsg = '';
+            for (var rbi = 0; rbi < rbLines.length; rbi++) {
+              if (rbLines[rbi].indexOf('parent ') === 0) rbParent = rbLines[rbi].substring(7);
+              if (rbLines[rbi].indexOf('author ') === 0) { rbMsg = rbLines.slice(rbi+2).join('\n').trim(); break; }
+            }
+            rbCommits.unshift({ hash: h, parent: rbParent, msg: rbMsg, files: getCommitFiles(h) });
+            h = rbParent;
+          }
+          if (rbCommits.length === 0) return 'Current branch is up to date.';
+          var rbCurCommit = rbBaseCommit;
+          for (var rbi2 = 0; rbi2 < rbCommits.length; rbi2++) {
+            var rbC = rbCommits[rbi2];
+            Object.keys(rbC.files).forEach(function(fn) {
+              var blob = getObject(rbC.files[fn]);
+              if (blob) {
+                AlpineFS.write('/workspace/' + fn, blob.content);
+                repo.index[fn] = rbC.files[fn];
+              }
+            });
+            var rbTreeHash = buildTree('');
+            rbCurCommit = createCommit(rbTreeHash, rbCurCommit, rbC.msg);
+          }
+          var rbBranchName = repo.HEAD.substring(11);
+          repo.refs.heads[rbBranchName] = rbCurCommit;
+          saveRepo();
+          return 'Successfully rebased and updated refs/heads/' + rbBranchName + '.\n' + rbCommits.length + ' commits replayed.';
+        }
+        
+        // ── git stash drop/clear ──
+        if (sub === 'stash' && (args[1] === 'drop' || args[1] === 'clear')) {
+          if (args[1] === 'clear') {
+            repo.stash = [];
+            saveRepo();
+            return 'Cleared all stash entries';
+          }
+          if (!repo.stash || repo.stash.length === 0) return 'No stash entries found';
+          var dropped = repo.stash.shift();
+          saveRepo();
+          return 'Dropped stash@{0} (WIP on ' + dropped.branch + ')';
+        }
+        
+        // ── git log --oneline ──
+        if (sub === 'log' && args.indexOf('--oneline') !== -1) {
+          var headRefOL = repo.HEAD;
+          var hOL = headRefOL.indexOf('refs/heads/') === 0 ? repo.refs.heads[headRefOL.substring(11)] : null;
+          if (!hOL) return 'fatal: no commits yet';
+          var olOut = [];
+          while (hOL) {
+            var olCmt = getObject(hOL);
+            if (!olCmt) break;
+            var olLines = olCmt.content.split('\n');
+            var olParent = null, olMsg = '';
+            for (var oli = 0; oli < olLines.length; oli++) {
+              if (olLines[oli].indexOf('parent ') === 0) olParent = olLines[oli].substring(7);
+              if (olLines[oli].indexOf('author ') === 0) { olMsg = olLines.slice(oli+2).join('\n').trim(); break; }
+            }
+            olOut.push(hOL.substring(0, 7) + ' ' + olMsg.split('\n')[0]);
+            hOL = olParent;
+          }
+          return olOut.join('\n');
+        }
+        
+        // ── git diff --stat ──
+        if (sub === 'diff' && args.indexOf('--stat') !== -1) {
+          var statHead = repo.HEAD;
+          var statCommitHash = statHead.indexOf('refs/heads/') === 0 ? repo.refs.heads[statHead.substring(11)] : null;
+          var statHeadFiles = statCommitHash ? getCommitFiles(statCommitHash) : {};
+          var statOut = [];
+          var statTotalAdd = 0, statTotalDel = 0;
+          var wsStatFiles = AlpineFS.list('/workspace');
+          for (var si = 0; si < wsStatFiles.length; si++) {
+            var sfn = wsStatFiles[si].replace('/workspace/', '');
+            if (!sfn || sfn.indexOf('.git') === 0) continue;
+            var swf = AlpineFS.read(wsStatFiles[si]);
+            if (!swf || swf.type === 'dir') continue;
+            var sNewContent = typeof swf === 'string' ? swf : (swf.content || '');
+            var sOldContent = statHeadFiles[sfn] ? getObject(statHeadFiles[sfn]).content : '';
+            if (sOldContent !== sNewContent) {
+              var sDiff = computeDiff(sOldContent, sNewContent);
+              var sAdd = 0, sDel = 0;
+              for (var sdi = 0; sdi < sDiff.length; sdi++) {
+                if (sDiff[sdi].type === '+') sAdd++;
+                if (sDiff[sdi].type === '-') sDel++;
+              }
+              statTotalAdd += sAdd; statTotalDel += sDel;
+              var bar = '';
+              for (var sbi = 0; sbi < Math.min(sAdd + sDel, 30); sbi++) bar += (sbi < sAdd ? '+' : '-');
+              statOut.push(' ' + sfn + ' | ' + (sAdd + sDel) + ' ' + bar);
+            }
+          }
+          if (statOut.length === 0) return '';
+          statOut.push(' ' + statOut.length + ' files changed, ' + statTotalAdd + ' insertions(+), ' + statTotalDel + ' deletions(-)');
+          return statOut.join('\n');
+        }
+        
+        // ── git checkout -- <file> ──
+        if (sub === 'checkout' && args[1] === '--') {
+          var restoreFile = args[2];
+          if (!restoreFile) return 'Usage: git checkout -- <file>';
+          if (repo.index[restoreFile]) {
+            var restoreBlob = getObject(repo.index[restoreFile]);
+            if (restoreBlob) {
+              AlpineFS.write('/workspace/' + restoreFile, restoreBlob.content);
+              return '';
+            }
+          }
+          return "error: pathspec '" + restoreFile + "' did not match any file(s)";
+        }
+        
+        // ── git remote ──
+        if (sub === 'remote') {
+          if (!args[1] || args[1] === '-v') {
+            var remotes = Object.keys(repo.remotes || {});
+            if (remotes.length === 0) return '';
+            return remotes.map(function(r) { return r + '\t' + (repo.remotes[r].url || '') + (args[1] === '-v' ? ' (fetch)' : ''); }).join('\n');
+          }
+          if (args[1] === 'add' && args[2] && args[3]) {
+            if (!repo.remotes) repo.remotes = {};
+            repo.remotes[args[2]] = { url: args[3] };
+            saveRepo();
+            return '';
+          }
+          if (args[1] === 'remove' && args[2]) {
+            if (repo.remotes && repo.remotes[args[2]]) {
+              delete repo.remotes[args[2]];
+              saveRepo();
+            }
+            return '';
+          }
+          return 'Usage: git remote [-v | add <name> <url> | remove <name>]';
+        }
+        
+        // ── git clone (simulation) ──
+        if (sub === 'clone') {
+          var cloneUrl = args[1];
+          if (!cloneUrl) return 'Usage: git clone <url> [dir]';
+          var cloneDir = args[2] || cloneUrl.split('/').pop().replace('.git', '');
+          AlpineFS.mkdir('/workspace/' + cloneDir);
+          repo.initialized = true;
+          repo.refs.heads.master = null;
+          repo.HEAD = 'refs/heads/master';
+          saveRepo();
+          return 'Cloning into \'' + cloneDir + '\'...\nremote: Enumerating objects: done.\nReceiving objects: 100% done.\nRepository initialized in /workspace/' + cloneDir;
+        }
+        
+        // ── git mv ──
+        if (sub === 'mv') {
+          if (!args[1] || !args[2]) return 'Usage: git mv <source> <destination>';
+          var mvFile = AlpineFS.read('/workspace/' + args[1]);
+          if (!mvFile) return "fatal: bad source";
+          AlpineFS.write('/workspace/' + args[2], mvFile.content || mvFile);
+          AlpineFS.rm('/workspace/' + args[1]);
+          if (repo.index[args[1]]) {
+            repo.index[args[2]] = repo.index[args[1]];
+            delete repo.index[args[1]];
+          }
+          saveRepo();
+          return '';
+        }
+        
+        // ── git rm ──
+        if (sub === 'rm') {
+          var rmFile = args[1];
+          if (!rmFile) return 'Usage: git rm <file>';
+          if (rmFile.indexOf('.git') === 0) return '';
+          AlpineFS.rm('/workspace/' + rmFile);
+          if (repo.index[rmFile]) delete repo.index[rmFile];
+          saveRepo();
+          return "rm '" + rmFile + "'";
+        }
+        
+        // ── git shortlog ──
+        if (sub === 'shortlog') {
+          var slHead = repo.HEAD;
+          var slH = slHead.indexOf('refs/heads/') === 0 ? repo.refs.heads[slHead.substring(11)] : null;
+          if (!slH) return 'fatal: no commits yet';
+          var slAuthors = {};
+          while (slH) {
+            var slCmt = getObject(slH);
+            if (!slCmt) break;
+            var slLines = slCmt.content.split('\n');
+            var slParent = null, slAuthor = 'Unknown';
+            for (var sli = 0; sli < slLines.length; sli++) {
+              if (slLines[sli].indexOf('parent ') === 0) slParent = slLines[sli].substring(7);
+              if (slLines[sli].indexOf('author ') === 0) {
+                var slParts = slLines[sli].substring(7).match(/^(.+?) </);
+                slAuthor = slParts ? slParts[1] : 'Unknown';
+                break;
+              }
+            }
+            if (!slAuthors[slAuthor]) slAuthors[slAuthor] = 0;
+            slAuthors[slAuthor]++;
+            slH = slParent;
+          }
+          var slOut = [];
+          Object.keys(slAuthors).forEach(function(a) {
+            slOut.push(a + ' (' + slAuthors[a] + '):');
+          });
+          return slOut.join('\n');
+        }
+        
+        // ── git describe ──
+        if (sub === 'describe') {
+          var descHead = repo.HEAD;
+          var descH = descHead.indexOf('refs/heads/') === 0 ? repo.refs.heads[descHead.substring(11)] : null;
+          if (!descH) return 'fatal: No names found.';
+          var descTags = Object.keys(repo.tags || {});
+          if (descTags.length === 0) return 'fatal: No annotated tags can describe ' + descH.substring(0, 7) + '.';
+          var descCount = 0;
+          var descFound = null;
+          var h = descH;
+          while (h) {
+            for (var dti = 0; dti < descTags.length; dti++) {
+              if (repo.tags[descTags[dti]] === h) { descFound = descTags[dti]; break; }
+            }
+            if (descFound) break;
+            var descCmt = getObject(h);
+            if (!descCmt) break;
+            var descLines = descCmt.content.split('\n');
+            var descParent = null;
+            for (var di = 0; di < descLines.length; di++) {
+              if (descLines[di].indexOf('parent ') === 0) descParent = descLines[di].substring(7);
+            }
+            h = descParent;
+            descCount++;
+          }
+          if (descFound) {
+            return descCount === 0 ? descFound : descFound + '-' + descCount + '-g' + descH.substring(0, 7);
+          }
+          return 'fatal: No annotated tags can describe ' + descH.substring(0, 7) + '.';
+        }
+        
+        // ── git reflog ──
+        if (sub === 'reflog') {
+          if (!repo.reflog) repo.reflog = [];
+          if (repo.reflog.length === 0) return '';
+          return repo.reflog.map(function(r, i) {
+            return r.hash.substring(0, 7) + ' ' + r.action + ' HEAD@{' + (repo.reflog.length - 1 - i) + '}: ' + r.msg;
+          }).join('\n');
+        }
+        
+        // ── git clean ──
+        if (sub === 'clean') {
+          var dryRun = args.indexOf('-n') !== -1 || args.indexOf('--dry-run') !== -1;
+          var forceF = args.indexOf('-f') !== -1 || args.indexOf('-d') !== -1;
+          var cleanFiles = AlpineFS.list('/workspace');
+          var cleanRemoved = [];
+          for (var ci2 = 0; ci2 < cleanFiles.length; ci2++) {
+            var cfn = cleanFiles[ci2].replace('/workspace/', '');
+            if (!cfn || cfn.indexOf('.git') === 0) continue;
+            if (!repo.index[cfn]) {
+              if (dryRun) {
+                cleanRemoved.push('Would remove ' + cfn);
+              } else if (forceF) {
+                AlpineFS.rm(cleanFiles[ci2]);
+                cleanRemoved.push('Removing ' + cfn);
+              }
+            }
+          }
+          if (cleanRemoved.length === 0) return 'Nothing to clean';
+          saveRepo();
+          return cleanRemoved.join('\n');
+        }
+        
+        // ── git fetch/pull/push (simulated) ──
+        if (sub === 'fetch') {
+          return 'remote: Enumerating objects: done.\nFrom ' + (args[1] || 'origin') + '\n * branch HEAD -> FETCH_HEAD\n(Fetch is simulated)';
+        }
+        if (sub === 'pull') {
+          return 'From ' + (args[1] || 'origin') + '\n * branch HEAD -> FETCH_HEAD\nAlready up to date.\n(Pull is simulated)';
+        }
+        if (sub === 'push') {
+          return 'To ' + (args[1] || 'origin') + '\n   ' + (repo.HEAD.substring(11) || 'master') + ' -> ' + (repo.HEAD.substring(11) || 'master') + '\n(Push is simulated)';
+        }
+        
+        // ── git bisect ──
+        if (sub === 'bisect') {
+          if (args[1] === 'start') {
+            repo._bisecting = true;
+            repo._bisectGood = [];
+            repo._bisectBad = [];
+            saveRepo();
+            return 'Bisect started';
+          }
+          if (args[1] === 'good' || args[1] === 'bad') {
+            if (!repo._bisecting) return 'You need to start bisect first';
+            if (args[1] === 'good') repo._bisectGood.push(args[2] || 'HEAD');
+            if (args[1] === 'bad') repo._bisectBad.push(args[2] || 'HEAD');
+            saveRepo();
+            return 'Bisecting: ' + (args[1] === 'good' ? 'marked good' : 'marked bad');
+          }
+          if (args[1] === 'reset') {
+            repo._bisecting = false;
+            saveRepo();
+            return 'Bisect reset';
+          }
+          return 'Usage: git bisect start|good|bad|reset';
+        }
+        
+        return 'Usage: git init|add|commit|log|status|diff|show|checkout|branch|merge|stash|reset|revert|tag|blame|cherry-pick|rebase|rm|mv|remote|clone|clean|shortlog|describe|reflog|fetch|pull|push|cat-file|ls-files|rev-parse|config|bisect';
       },
       ps: function() { return 'PID TTY TIME CMD\n  1 ?  00:00 init\n 42 ?  00:00 go run main.go'; },
       apk: function() { return 'OK: ' + (args[1] || 'package') + ' installed'; },

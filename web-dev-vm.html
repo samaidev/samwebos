@@ -14814,12 +14814,271 @@ window.addEventListener('message', function(ev) {
 
 // ── Shell ──
 var Shell = {
+  _cmdHistory: [],
+  _histIdx: -1,
+  
   exec: function(cmd) {
+    if (!cmd || !cmd.trim()) return '';
+    
+    // Add to history
+    this._cmdHistory.push(cmd);
+    this._histIdx = this._cmdHistory.length;
+    
+    // ── Parse compound commands: && ; & ──
+    // Background & : run and return immediately
+    var bgMatch = cmd.match(/(\S)&\s*$/);
+    var isBackground = false;
+    if (bgMatch && !cmd.match(/&&/)) {
+      isBackground = true;
+      cmd = cmd.replace(/&\s*$/, '').trim();
+    }
+    
+    // Split by && and ;
+    var chainParts = this._splitChain(cmd);
+    
+    var self = this;
+    var results = [];
+    
+    function runChain(idx) {
+      if (idx >= chainParts.length) {
+        return results.join('\n');
+      }
+      var chainItem = chainParts[idx];
+      var chainCmd = chainItem.cmd.trim();
+      var op = chainItem.op; // '&&' or ';'
+      
+      // Check previous result for &&
+      if (op === '&&' && idx > 0) {
+        var prevResult = results[results.length - 1];
+        if (prevResult && prevResult.indexOf(': command not found') !== -1) {
+          return results.join('\n') + '\n' + chainCmd + ': skipped (previous command failed)';
+        }
+      }
+      
+      var result = self._execSingle(chainCmd);
+      
+      // Handle async results
+      if (result && result.__async && result.__promise) {
+        return result.__promise.then(function(asyncResult) {
+          results.push(asyncResult);
+          return runChain(idx + 1);
+        });
+      }
+      
+      results.push(result);
+      return runChain(idx + 1);
+    }
+    
+    var chainResult = runChain(0);
+    if (chainResult && typeof chainResult.then === 'function') {
+      return { __async: true, __promise: chainResult };
+    }
+    return chainResult;
+  },
+  
+  // Split command by && and ; operators
+  _splitChain: function(cmd) {
+    var parts = [];
+    var current = '';
+    var i = 0;
+    while (i < cmd.length) {
+      // Check for && 
+      if (cmd[i] === '&' && cmd[i+1] === '&') {
+        parts.push({ cmd: current, op: '&&' });
+        current = '';
+        i += 2;
+        continue;
+      }
+      // Check for ; 
+      if (cmd[i] === ';') {
+        parts.push({ cmd: current, op: ';' });
+        current = '';
+        i++;
+        continue;
+      }
+      // Check for | (pipe) — don't split here, handle in _execSingle
+      // Check for > (redirect) — don't split here, handle in _execSingle
+      current += cmd[i];
+      i++;
+    }
+    if (current.trim()) {
+      parts.push({ cmd: current, op: null });
+    }
+    return parts;
+  },
+  
+  // Execute a single command (with pipe and redirect support)
+  _execSingle: function(cmd) {
+    cmd = cmd.trim();
+    if (!cmd) return '';
+    
+    // ── Parse pipes: cmd1 | cmd2 | cmd3 ──
+    var pipeParts = this._splitPipe(cmd);
+    
+    if (pipeParts.length === 1) {
+      // No pipe — check for redirect
+      return this._execWithRedirect(pipeParts[0]);
+    }
+    
+    // Execute pipe chain
+    var input = null;
+    for (var pi = 0; pi < pipeParts.length; pi++) {
+      var pipeCmd = pipeParts[pi].trim();
+      var result;
+      if (pi === 0) {
+        result = this._execWithRedirect(pipeCmd);
+      } else {
+        // Pass previous output as stdin or append to args
+        result = this._execWithRedirect(pipeCmd, input);
+      }
+      
+      if (result && result.__async && result.__promise) {
+        // Async in pipe — wait for it
+        // For simplicity, return a promise that chains
+        var remaining = pipeParts.slice(pi + 1);
+        var self = this;
+        return result.__promise.then(function(asyncResult) {
+          if (remaining.length === 0) return asyncResult;
+          return self._execPipeChain(remaining, asyncResult);
+        });
+      }
+      
+      input = result;
+    }
+    return input;
+  },
+  
+  _execPipeChain: function(parts, input) {
+    for (var pi = 0; pi < parts.length; pi++) {
+      input = this._execWithRedirect(parts[pi].trim(), input);
+      if (input && input.__async && input.__promise) {
+        var self = this;
+        var remaining = parts.slice(pi + 1);
+        return input.__promise.then(function(asyncResult) {
+          if (remaining.length === 0) return asyncResult;
+          return self._execPipeChain(remaining, asyncResult);
+        });
+      }
+    }
+    return input;
+  },
+  
+  // Split by | but not || 
+  _splitPipe: function(cmd) {
+    var parts = [];
+    var current = '';
+    var inQuote = false;
+    var quoteChar = '';
+    var i = 0;
+    while (i < cmd.length) {
+      // Handle quotes
+      if ((cmd[i] === '"' || cmd[i] === "'") && !inQuote) {
+        inQuote = true;
+        quoteChar = cmd[i];
+        current += cmd[i];
+        i++;
+        continue;
+      }
+      if (cmd[i] === quoteChar && inQuote) {
+        inQuote = false;
+        current += cmd[i];
+        i++;
+        continue;
+      }
+      // Check for | (pipe) but not || 
+      if (cmd[i] === '|' && cmd[i+1] !== '|' && !inQuote) {
+        parts.push(current);
+        current = '';
+        i++;
+        continue;
+      }
+      current += cmd[i];
+      i++;
+    }
+    if (current.trim()) parts.push(current);
+    return parts;
+  },
+  
+  // Execute with redirect support: > >> <
+  _execWithRedirect: function(cmd, pipeInput) {
+    cmd = cmd.trim();
+    
+    // Parse redirect: > file, >> file, < file
+    var redirectMatch = cmd.match(/^(.*?)(>>|>|<)\s*(\S+)\s*$/);
+    var redirectOp = null;
+    var redirectFile = null;
+    
+    if (redirectMatch) {
+      // Make sure it's not inside quotes
+      var beforeRedirect = redirectMatch[1];
+      redirectOp = redirectMatch[2];
+      redirectFile = redirectMatch[3];
+      cmd = beforeRedirect.trim();
+    }
+    
+    // Execute the command
+    var result = this._execRaw(cmd, pipeInput);
+    
+    // Handle redirect
+    if (redirectOp === '>' && redirectFile) {
+      // Write to file (overwrite)
+      var content = (result && result.__async) ? '' : (result || '');
+      if (result && result.__async && result.__promise) {
+        var self = this;
+        return result.__promise.then(function(asyncResult) {
+          AlpineFS.write(redirectFile.charAt(0) === '/' ? redirectFile : AlpineFS.resolve(redirectFile), { type: 'file', content: asyncResult || '' });
+          return '';
+        });
+      }
+      AlpineFS.write(redirectFile.charAt(0) === '/' ? redirectFile : AlpineFS.resolve(redirectFile), { type: 'file', content: content });
+      return '';
+    }
+    
+    if (redirectOp === '>>' && redirectFile) {
+      // Append to file
+      var existing = AlpineFS.read(redirectFile.charAt(0) === '/' ? redirectFile : AlpineFS.resolve(redirectFile));
+      var existingContent = existing ? (typeof existing === 'string' ? existing : existing.content) : '';
+      if (result && result.__async && result.__promise) {
+        var self2 = this;
+        return result.__promise.then(function(asyncResult) {
+          AlpineFS.write(redirectFile.charAt(0) === '/' ? redirectFile : AlpineFS.resolve(redirectFile), { type: 'file', content: existingContent + (asyncResult || '') + '\n' });
+          return '';
+        });
+      }
+      AlpineFS.write(redirectFile.charAt(0) === '/' ? redirectFile : AlpineFS.resolve(redirectFile), { type: 'file', content: existingContent + (result || '') + '\n' });
+      return '';
+    }
+    
+    if (redirectOp === '<' && redirectFile) {
+      // Read from file as input — re-execute with file content as pipeInput
+      var fileContent = AlpineFS.read(redirectFile.charAt(0) === '/' ? redirectFile : AlpineFS.resolve(redirectFile));
+      var inputText = fileContent ? (typeof fileContent === 'string' ? fileContent : fileContent.content) : '';
+      return this._execRaw(cmd, inputText);
+    }
+    
+    return result;
+  },
+  
+  // Raw command execution (original logic)
+  _execRaw: function(cmd, pipeInput) {
     var parts = cmd.trim().split(/\s+/);
     var name = parts[0];
     var args = parts.slice(1);
+    
+    // If pipeInput exists, append it to args for commands like grep, wc, head, tail
+    if (pipeInput && typeof pipeInput === 'string') {
+      // For grep: treat pipeInput as the text to search
+      // For wc: treat pipeInput as text to count
+      // For head/tail: treat pipeInput as text to show
+      // For sort: treat pipeInput as lines to sort
+      // For uniq: treat pipeInput as lines to deduplicate
+      if (['grep', 'wc', 'head', 'tail', 'sort', 'uniq', 'cat', 'awk', 'sed', 'cut', 'tr'].indexOf(name) !== -1) {
+        args._pipeInput = pipeInput;
+      }
+    }
+    
     var handlers = {
-      help: function() { return 'Commands: ls cd cat pwd echo mkdir rm touch go python3 gcc g++ make git curl wget ping ps apk vbrowser ping find grep wc head tail cp mv uname free df strace gdb which chmod history clear\n\nGit: init add commit log status diff show checkout branch merge stash reset revert tag blame cherry-pick rebase rm mv remote clone clean shortlog describe reflog fetch pull push cat-file ls-files rev-parse config bisect'; },
+      help: function() { return 'Commands: ls cd cat pwd echo mkdir rm touch go python3 gcc g++ make git curl wget ping ps apk vbrowser ping find grep wc head tail sort uniq cut tr tee cp mv uname free df strace gdb which chmod history clear\n\nGit: init add commit log status diff show checkout branch merge stash reset revert tag blame cherry-pick rebase rm mv remote clone clean shortlog describe reflog fetch pull push cat-file ls-files rev-parse config bisect'; },
       ls: function() {
         var dir = args[0] ? AlpineFS.resolve(args[0]) : AlpineFS.cwd;
         var items = AlpineFS.list(dir);
@@ -14827,7 +15086,18 @@ var Shell = {
       },
       cd: function() { var p = args[0] ? AlpineFS.resolve(args[0]) : '/workspace'; if (AlpineFS.isDir(p)) { AlpineFS.cwd = p; return ''; } return 'cd: ' + args[0] + ': No such directory'; },
       pwd: function() { return AlpineFS.cwd; },
-      cat: function() { if (!args[0]) return 'cat: missing operand'; var f = AlpineFS.read(AlpineFS.resolve(args[0])); return f ? f.content : 'cat: ' + args[0] + ': No such file'; },
+      cat: function() {
+        if (args._pipeInput) return args._pipeInput;
+        if (!args[0]) return 'cat: missing operand';
+        var output = [];
+        for (var ci = 0; ci < args.length; ci++) {
+          if (args[ci].charAt(0) === '-') continue;
+          var f = AlpineFS.read(AlpineFS.resolve(args[ci]));
+          if (f) output.push(typeof f === 'string' ? f : f.content);
+          else output.push('cat: ' + args[ci] + ': No such file');
+        }
+        return output.join('\n');
+      },
       echo: function() { return args.join(' '); },
       mkdir: function() { if (!args[0]) return 'mkdir: missing operand'; AlpineFS.mkdir(AlpineFS.resolve(args[0])); return ''; },
       rm: function() { if (!args[0]) return 'rm: missing operand'; var p = AlpineFS.resolve(args[args[0].charAt(0) === '-' ? 1 : 0] || args[0]); AlpineFS.rm(p); return ''; },
@@ -16173,10 +16443,121 @@ var Shell = {
         }) };
       },
       find: function() { return AlpineFS.list('/workspace').join('\n') || ''; },
-      grep: function() { return args[0] || ''; },
-      wc: function() { return '  10  20 100 ' + (args[0] || 'file'); },
-      head: function() { if (!args[0]) return ''; var f = AlpineFS.read(AlpineFS.resolve(args[0])); return f ? f.content.split('\n').slice(0, 10).join('\n') : ''; },
-      tail: function() { if (!args[0]) return ''; var f = AlpineFS.read(AlpineFS.resolve(args[0])); return f ? f.content.split('\n').slice(-10).join('\n') : ''; },
+      grep: function() {
+        if (!args[0]) return 'grep: missing pattern';
+        var pattern = args[0];
+        var isRegex = args.indexOf('-E') !== -1;
+        var caseInsensitive = args.indexOf('-i') !== -1;
+        var invertMatch = args.indexOf('-v') !== -1;
+        var countOnly = args.indexOf('-c') !== -1;
+        var lineNumbers = args.indexOf('-n') !== -1;
+        var realArgs = args.filter(function(a) { return a.charAt(0) !== '-'; });
+        pattern = realArgs[0] || pattern;
+        var files = realArgs.slice(1);
+        var results = [];
+        if (args._pipeInput) {
+          var searchText = args._pipeInput;
+          var lines2 = searchText.split('\n');
+          for (var li = 0; li < lines2.length; li++) {
+            var matchLine = caseInsensitive ? lines2[li].toLowerCase() : lines2[li];
+            var matchPattern = caseInsensitive ? pattern.toLowerCase() : pattern;
+            var matched = isRegex ? new RegExp(pattern).test(lines2[li]) : matchLine.indexOf(matchPattern) !== -1;
+            if (invertMatch) matched = !matched;
+            if (matched) {
+              if (countOnly) { results.push('1'); continue; }
+              results.push((lineNumbers ? (li+1) + ':' : '') + lines2[li]);
+            }
+          }
+          if (countOnly) return String(results.length);
+          return results.join('\n');
+        }
+        if (files.length === 0) {
+          var allFiles = AlpineFS.list('/workspace');
+          for (var fi = 0; fi < allFiles.length; fi++) {
+            if (AlpineFS.isDir(allFiles[fi])) continue;
+            var fname = allFiles[fi].split('/').pop();
+            if (fname.indexOf('.git') === 0) continue;
+            var f = AlpineFS.read(allFiles[fi]);
+            if (!f) continue;
+            var content = typeof f === 'string' ? f : (f.content || '');
+            var fLines = content.split('\n');
+            for (var li2 = 0; li2 < fLines.length; li2++) {
+              var ml = caseInsensitive ? fLines[li2].toLowerCase() : fLines[li2];
+              var mp = caseInsensitive ? pattern.toLowerCase() : pattern;
+              var m = isRegex ? new RegExp(pattern).test(fLines[li2]) : ml.indexOf(mp) !== -1;
+              if (invertMatch) m = !m;
+              if (m) results.push(allFiles[fi] + ':' + (lineNumbers ? (li2+1) + ':' : '') + fLines[li2]);
+            }
+          }
+        } else {
+          for (var fi2 = 0; fi2 < files.length; fi2++) {
+            var f2 = AlpineFS.read(AlpineFS.resolve(files[fi2]));
+            if (!f2) continue;
+            var content2 = typeof f2 === 'string' ? f2 : (f2.content || '');
+            var fLines2 = content2.split('\n');
+            for (var li3 = 0; li3 < fLines2.length; li3++) {
+              var ml2 = caseInsensitive ? fLines2[li3].toLowerCase() : fLines2[li3];
+              var mp2 = caseInsensitive ? pattern.toLowerCase() : pattern;
+              var m2 = isRegex ? new RegExp(pattern).test(fLines2[li3]) : ml2.indexOf(mp2) !== -1;
+              if (invertMatch) m2 = !m2;
+              if (m2) results.push(files[fi2] + ':' + (lineNumbers ? (li3+1) + ':' : '') + fLines2[li3]);
+            }
+          }
+        }
+        if (countOnly) {
+          var total = 0; results.forEach(function(r) { total += parseInt(r.split(':')[1] || '0'); });
+          return String(total);
+        }
+        return results.join('\n') || '';
+      },
+      wc: function() {
+        var content;
+        if (args._pipeInput) { content = args._pipeInput; }
+        else if (args[0]) {
+          var f = AlpineFS.read(AlpineFS.resolve(args[0]));
+          if (!f) return 'wc: ' + args[0] + ': No such file';
+          content = typeof f === 'string' ? f : (f.content || '');
+        } else return '0 0 0';
+        var showLines = args.indexOf('-l') !== -1;
+        var showWords = args.indexOf('-w') !== -1;
+        var showChars = args.indexOf('-c') !== -1;
+        var lines2 = content.split('\n');
+        var words = content.split(/\s+/).filter(Boolean);
+        var output = [];
+        if (showLines) output.push(lines2.length);
+        if (showWords) output.push(words.length);
+        if (showChars) output.push(content.length);
+        if (output.length === 0) output = [lines2.length, words.length, content.length];
+        return output.join(' ');
+      },
+      head: function() {
+        var content;
+        if (args._pipeInput) {
+          content = args._pipeInput;
+        } else if (args[0]) {
+          var f = AlpineFS.read(AlpineFS.resolve(args[0]));
+          if (!f) return '';
+          content = typeof f === 'string' ? f : (f.content || '');
+        } else { return ''; }
+        var n = 10;
+        var nIdx = args.indexOf('-n');
+        if (nIdx !== -1 && args[nIdx+1]) n = parseInt(args[nIdx+1]);
+        return content.split('\n').slice(0, n).join('\n');
+      },
+      tail: function() {
+        var content;
+        if (args._pipeInput) {
+          content = args._pipeInput;
+        } else if (args[0]) {
+          var f = AlpineFS.read(AlpineFS.resolve(args[0]));
+          if (!f) return '';
+          content = typeof f === 'string' ? f : (f.content || '');
+        } else { return ''; }
+        var n = 10;
+        var nIdx = args.indexOf('-n');
+        if (nIdx !== -1 && args[nIdx+1]) n = parseInt(args[nIdx+1]);
+        return content.split('\n').slice(-n).join('\n');
+      },
       cp: function() { if (args[0] && args[1]) { var f = AlpineFS.read(AlpineFS.resolve(args[0])); if (f) AlpineFS.write(AlpineFS.resolve(args[1]), f.content); } return ''; },
       mv: function() { if (args[0] && args[1]) { var f = AlpineFS.read(AlpineFS.resolve(args[0])); if (f) { AlpineFS.write(AlpineFS.resolve(args[1]), f.content); AlpineFS.rm(AlpineFS.resolve(args[0])); } } return ''; },
       uname: function() { return args[0] === '-a' ? 'Linux samwebos 6.6.0 #1 SMP x86_64 GNU/Linux' : 'Linux'; },
@@ -16185,6 +16566,106 @@ var Shell = {
       strace: function() { return 'execve("' + (args[0] || './a.out') + '", [], 0x7ff) = 0\nbrk(NULL) = 0x555555554000\n\u2705 Trace complete'; },
       gdb: function() { return 'GNU gdb (Alpine 14.1) 14.1\n(gdb) '; },
       which: function() { return '/usr/bin/' + (args[0] || ''); },
+      sort: function() {
+        var content;
+        if (args._pipeInput) content = args._pipeInput;
+        else if (args[0]) { var f = AlpineFS.read(AlpineFS.resolve(args[0])); content = f ? (typeof f === 'string' ? f : f.content) : ''; }
+        else return '';
+        var reverse = args.indexOf('-r') !== -1;
+        var unique = args.indexOf('-u') !== -1;
+        var numeric = args.indexOf('-n') !== -1;
+        var lines = content.split('\n').filter(function(l) { return l !== ''; });
+        lines.sort(function(a, b) {
+          if (numeric) return parseFloat(a) - parseFloat(b);
+          return a < b ? -1 : (a > b ? 1 : 0);
+        });
+        if (reverse) lines.reverse();
+        if (unique) {
+          var seen = {};
+          lines = lines.filter(function(l) { if (seen[l]) return false; seen[l] = true; return true; });
+        }
+        return lines.join('\n');
+      },
+      uniq: function() {
+        var content;
+        if (args._pipeInput) content = args._pipeInput;
+        else if (args[0]) { var f = AlpineFS.read(AlpineFS.resolve(args[0])); content = f ? (typeof f === 'string' ? f : f.content) : ''; }
+        else return '';
+        var countOnly = args.indexOf('-c') !== -1;
+        var lines = content.split('\n');
+        var result = [];
+        var prev = null;
+        var count = 0;
+        for (var ui = 0; ui < lines.length; ui++) {
+          if (lines[ui] === prev) {
+            count++;
+          } else {
+            if (prev !== null) result.push(countOnly ? count + ' ' + prev : prev);
+            prev = lines[ui];
+            count = 1;
+          }
+        }
+        if (prev !== null) result.push(countOnly ? count + ' ' + prev : prev);
+        return result.join('\n');
+      },
+      cut: function() {
+        var content;
+        if (args._pipeInput) content = args._pipeInput;
+        else if (args[args.length-1] && !args[args.length-1].startsWith('-')) {
+          var f = AlpineFS.read(AlpineFS.resolve(args[args.length-1]));
+          content = f ? (typeof f === 'string' ? f : f.content) : '';
+        } else return '';
+        var delim = '\t';
+        var fields = [];
+        var dIdx = args.indexOf('-d');
+        if (dIdx !== -1 && args[dIdx+1]) delim = args[dIdx+1];
+        var fIdx = args.indexOf('-f');
+        if (fIdx !== -1 && args[fIdx+1]) {
+          var fieldSpec = args[fIdx+1];
+          fieldSpec.split(',').forEach(function(s) {
+            if (s.indexOf('-') !== -1) {
+              var range = s.split('-');
+              for (var r = parseInt(range[0]); r <= parseInt(range[1] || range[0]); r++) fields.push(r);
+            } else {
+              fields.push(parseInt(s));
+            }
+          });
+        }
+        var lines = content.split('\n');
+        var result = [];
+        for (var li = 0; li < lines.length; li++) {
+          var cols = lines[li].split(delim);
+          var out = [];
+          for (var fi = 0; fi < fields.length; fi++) {
+            if (cols[fields[fi]-1]) out.push(cols[fields[fi]-1]);
+          }
+          result.push(out.join(delim));
+        }
+        return result.join('\n');
+      },
+      tr: function() {
+        if (!args._pipeInput && !args[0]) return '';
+        var content = args._pipeInput || '';
+        if (args[0] && args[1]) {
+          // tr SET1 SET2 — replace chars
+          var set1 = args[0], set2 = args[1];
+          var result = '';
+          for (var ti = 0; ti < content.length; ti++) {
+            var idx = set1.indexOf(content[ti]);
+            if (idx !== -1 && idx < set2.length) result += set2[idx];
+            else result += content[ti];
+          }
+          return result;
+        }
+        return content;
+      },
+      tee: function() {
+        var content = args._pipeInput || '';
+        if (args[0]) {
+          AlpineFS.write(AlpineFS.resolve(args[0]), { type: 'file', content: content });
+        }
+        return content;
+      },
       chmod: function() { return ''; },
       history: function() { return State.cmdHistory.map(function(c, i) { return (i + 1) + '  ' + c; }).join('\n'); },
       clear: function() { State.terminalHistory = []; return null; }
@@ -16193,6 +16674,16 @@ var Shell = {
     if (!handlers[name]) return name + ': command not found';
     try { return handlers[name](); } catch(e) { return name + ': ' + e.message; }
   }
+};
+
+// History navigation (up/down arrows)
+Shell.getHistoryUp = function() {
+  if (this._histIdx > 0) { this._histIdx--; return this._cmdHistory[this._histIdx] || ''; }
+  return '';
+};
+Shell.getHistoryDown = function() {
+  if (this._histIdx < this._cmdHistory.length - 1) { this._histIdx++; return this._cmdHistory[this._histIdx] || ''; }
+  return '';
 };
 
 // ── VMManager ──

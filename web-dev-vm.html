@@ -2029,6 +2029,119 @@ SamGoCompiler.prototype.compileMulti = function(source, goos, goarch) {
 // Async execution via Worker, results streamed back to terminal
 // ═══════════════════════════════════════════════════════════════
 
+// ── SamNet — Real network manager (fetch + CORS proxy) ──
+var SamNet = {
+  // CORS proxy fallbacks — tried in order
+  _proxies: [
+    function(url) { return 'https://corsproxy.io/?' + encodeURIComponent(url); },
+    function(url) { return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(url); },
+    function(url) { return 'https://cors-anywhere.herokuapp.com/' + url; }
+  ],
+  
+  _maxRedirects: 5,
+  
+  // Try direct fetch first, then CORS proxies
+  _fetch: function(url, options) {
+    options = options || {};
+    var self = this;
+    
+    // Try direct fetch first
+    return fetch(url, options).then(function(r) {
+      return r;
+    }).catch(function(e) {
+      // Direct failed (CORS) — try proxies
+      return self._tryProxies(url, options, 0);
+    });
+  },
+  
+  _tryProxies: function(url, options, idx) {
+    var self = this;
+    if (idx >= this._proxies.length) {
+      return Promise.reject(new Error('All CORS proxies failed for: ' + url));
+    }
+    var proxyUrl = this._proxies[idx](url);
+    return fetch(proxyUrl, options).then(function(r) {
+      if (!r.ok && idx < self._proxies.length - 1) {
+        return self._tryProxies(url, options, idx + 1);
+      }
+      return r;
+    }).catch(function(e) {
+      if (idx < self._proxies.length - 1) {
+        return self._tryProxies(url, options, idx + 1);
+      }
+      return Promise.reject(e);
+    });
+  },
+  
+  // curl implementation
+  curl: function(url, method, headers, body, opts) {
+    opts = opts || {};
+    var self = this;
+    var fetchOpts = { method: method || 'GET', headers: headers || {} };
+    if (body) { fetchOpts.body = body; }
+    
+    return self._fetch(url, fetchOpts).then(function(r) {
+      var statusLine = 'HTTP/' + (r.version || 1.1) + ' ' + r.status + ' ' + (r.statusText || '');
+      var respHeaders = '';
+      r.headers.forEach(function(v, k) { respHeaders += k + ': ' + v + '\n'; });
+      
+      return r.text().then(function(text) {
+        var result = '';
+        if (opts.outputHeaders || method === 'HEAD') {
+          result = statusLine + '\n' + respHeaders + '\n';
+        } else if (opts.silent) {
+          result = text;
+        } else {
+          // Default: show body (like curl without -i)
+          result = text;
+        }
+        return { text: result, status: r.status, ok: r.ok };
+      });
+    }).catch(function(e) {
+      return { text: 'curl: (6) Could not resolve host: ' + url.split('/')[2] + '\ncurl: (28) Connection timed out.\n' + e.message, error: true };
+    });
+  },
+  
+  // wget implementation — downloads and optionally saves to file
+  wget: function(url, outFile) {
+    var self = this;
+    return self._fetch(url, {}).then(function(r) {
+      return r.text().then(function(text) {
+        var sizeKB = Math.round(text.length / 1024 * 10) / 10;
+        if (outFile) {
+          // Save to file system
+          var savePath = outFile.charAt(0) === '/' ? outFile : '/workspace/' + outFile;
+          AlpineFS.write(savePath, { type: 'file', content: text });
+          return { text: '--' + new Date().toISOString().replace('T', ' ').substring(0, 19) + '--\n' + url + '\nResolving host... done.\nConnecting... connected.\nHTTP request sent, awaiting response... ' + r.status + ' ' + r.statusText + '\nLength: ' + text.length + ' (' + sizeKB + 'KB)\nSaving to: ' + savePath + '\n\n' + savePath + '  100%[===================\u003e]  ' + text.length + '  --.-KB/s   in 0s\n\n' + new Date().toISOString().replace('T', ' ').substring(0, 19) + ' (' + sizeKB + ' KB/s) - \u003c' + savePath + '\u003e saved [' + text.length + '/' + text.length + ']\n' };
+        }
+        // No -O: save as filename from URL
+        var fname = url.split('/').pop().split('?')[0] || 'index.html';
+        if (fname.indexOf('.') === -1) fname = 'index.html';
+        AlpineFS.write('/workspace/' + fname, { type: 'file', content: text });
+        return { text: '--' + new Date().toISOString().replace('T', ' ').substring(0, 19) + '--\n' + url + '\nResolving host... done.\nConnecting... connected.\nHTTP request sent, awaiting response... ' + r.status + ' ' + r.statusText + '\nLength: ' + text.length + ' (' + sizeKB + 'KB)\nSaving to: ' + fname + '\n\n' + fname + '  100%[===================\u003e]  ' + text.length + '  --.-KB/s   in 0s\n\n' + new Date().toISOString().replace('T', ' ').substring(0, 19) + ' (' + sizeKB + ' KB/s) - \u003c' + fname + '\u003e saved [' + text.length + '/' + text.length + ']' };
+      });
+    }).catch(function(e) {
+      return { text: 'wget: unable to resolve host address \u003c' + (url.split('/')[2] || url) + '\u003e\n' + e.message, error: true };
+    });
+  },
+  
+  // Fetch JSON from API
+  getJSON: function(url) {
+    return this._fetch(url, { headers: { 'Accept': 'application/json' } }).then(function(r) {
+      return r.json();
+    });
+  },
+  
+  // POST JSON
+  postJSON: function(url, data) {
+    return this._fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(data)
+    }).then(function(r) { return r.json(); });
+  }
+};
+
 // ── Terminal helper for async output ──
 var Terminal = {
   appendOutput: function(text) {
@@ -12685,7 +12798,7 @@ var Shell = {
     var name = parts[0];
     var args = parts.slice(1);
     var handlers = {
-      help: function() { return 'Commands: ls cd cat pwd echo mkdir rm touch go python3 gcc g++ make git curl wget ps apk vbrowser find grep wc head tail cp mv uname free df strace gdb which chmod history clear\n\nGit: init add commit log status diff show checkout branch merge stash reset revert tag blame cherry-pick rebase rm mv remote clone clean shortlog describe reflog fetch pull push cat-file ls-files rev-parse config bisect'; },
+      help: function() { return 'Commands: ls cd cat pwd echo mkdir rm touch go python3 gcc g++ make git curl wget ping ps apk vbrowser ping find grep wc head tail cp mv uname free df strace gdb which chmod history clear\n\nGit: init add commit log status diff show checkout branch merge stash reset revert tag blame cherry-pick rebase rm mv remote clone clean shortlog describe reflog fetch pull push cat-file ls-files rev-parse config bisect'; },
       ls: function() {
         var dir = args[0] ? AlpineFS.resolve(args[0]) : AlpineFS.cwd;
         var items = AlpineFS.list(dir);
@@ -12757,8 +12870,36 @@ var Shell = {
         return { __async: true, lang: 'cpp', code: srcContent };
       },
       'g++': function() { return Shell.handlers.gcc.apply(null, [args]); },
-      curl: function() { var u = args.find(function(a) { return a.indexOf('http') === 0; }) || args[0]; if (!u) return 'curl: try \'curl <url>\''; if (u.indexOf('127.0.0.1:8080') !== -1 || u.indexOf('localhost:8080') !== -1) return '<h1>Hello from ' + (State.activeProject ? State.activeProject.name : 'app') + '!</h1>'; if (!State.networkPolicy.allowOutbound) return 'curl: (28) Connection timed out \u2014 outbound blocked by policy'; return 'HTTP/1.1 200 OK\nContent-Type: text/html\n\n<!DOCTYPE html><html><body>External site content</body></html>'; },
-      wget: function() { return '\u2705 Downloaded: ' + (args[0] || 'file'); },
+      curl: function() {
+        var url = null; var method = 'GET'; var headers = {}; var body = null;
+        var outputHeaders = false; var silent = false;
+        for (var ci = 0; ci < args.length; ci++) {
+          if (args[ci] === '-X' && args[ci+1]) { method = args[ci+1]; ci++; }
+          else if (args[ci] === '-H' && args[ci+1]) { var hp = args[ci+1].split(':'); headers[hp[0].trim()] = (hp[1]||'').trim(); ci++; }
+          else if (args[ci] === '-d' || args[ci] === '--data') { body = args[ci+1]; method = 'POST'; ci++; }
+          else if (args[ci] === '-I' || args[ci] === '--head') { method = 'HEAD'; outputHeaders = true; }
+          else if (args[ci] === '-s' || args[ci] === '--silent') { silent = true; }
+          else if (args[ci].indexOf('http') === 0) { url = args[ci]; }
+          else if (!url && !args[ci].startsWith('-')) { url = args[ci]; }
+        }
+        if (!url) return 'curl: try \'curl <url>\'\nUsage: curl [-X METHOD] [-H "Header: Value"] [-d DATA] [-s] [-I] <url>';
+        if (!State.networkPolicy.allowOutbound) return 'curl: (28) Connection timed out \u2014 outbound blocked by policy';
+        return { __async: true, __promise: SamNet.curl(url, method, headers, body, { silent: silent, outputHeaders: outputHeaders }).then(function(r) {
+          return r.text || r.error;
+        }) };
+      },
+      wget: function() {
+        var wurl = null; var woutFile = null;
+        for (var wi = 0; wi < args.length; wi++) {
+          if (args[wi] === '-O' && args[wi+1]) { woutFile = args[wi+1]; wi++; }
+          else if (!args[wi].startsWith('-') && !wurl) { wurl = args[wi]; }
+        }
+        if (!wurl) return 'wget: missing URL\nUsage: wget [-O output_file] <url>';
+        if (!State.networkPolicy.allowOutbound) return 'wget: Connection timed out \u2014 outbound blocked by policy';
+        return { __async: true, __promise: SamNet.wget(wurl, woutFile).then(function(r) {
+          return r.text || r.error;
+        }) };
+      },
       git: function(args) {
         var sub = args[0] || '';
         
@@ -13993,6 +14134,23 @@ var Shell = {
       ps: function() { return 'PID TTY TIME CMD\n  1 ?  00:00 init\n 42 ?  00:00 go run main.go'; },
       apk: function() { return 'OK: ' + (args[1] || 'package') + ' installed'; },
       vbrowser: function() { var u = args[0] || 'about:blank'; VirtualBrowser.launch(u); return '\uD83C\uDF10 vbrowser: opening ' + u; },
+      ping: function() {
+        var host = args[0];
+        if (!host) return 'ping: usage: ping <host>';
+        host = host.replace(/^https?:\/\//, '').split('/')[0];
+        return { __async: true, __promise: SamNet._fetch('https://' + host, {method:'HEAD'}).then(function() {
+          var lines = [];
+          lines.push('PING ' + host + ' (resolved): 56 data bytes');
+          for (var i = 0; i < 4; i++) {
+            lines.push('64 bytes from ' + host + ': icmp_seq=' + i + ' ttl=64 time=' + (Math.random()*20+1).toFixed(1) + ' ms');
+          }
+          lines.push('\n--- ' + host + ' ping statistics ---');
+          lines.push('4 packets transmitted, 4 received, 0% packet loss');
+          return lines.join('\n');
+        }).catch(function() {
+          return 'ping: cannot resolve ' + host + ': Unknown host';
+        }) };
+      },
       find: function() { return AlpineFS.list('/workspace').join('\n') || ''; },
       grep: function() { return args[0] || ''; },
       wc: function() { return '  10  20 100 ' + (args[0] || 'file'); },
@@ -14147,7 +14305,27 @@ var VirtualBrowser = {
     } else if (url.indexOf('127.0.0.1:8080') !== -1 || url.indexOf('localhost:8080') !== -1) {
       html = '<h1>Hello from ' + (State.activeProject ? State.activeProject.name : 'app') + '!</h1>';
     } else {
-      html = '<html><body><h1>External Page</h1><p>URL: ' + url + '</p></body></html>';
+      // Real fetch for external URLs
+      html = '<html><body style="font-family:sans-serif;padding:40px;color:#666"><h2>Loading ' + url + '...</h2></body></html>';
+      if (typeof SamNet !== 'undefined' && State.networkPolicy.allowOutbound) {
+        SamNet._fetch(url, {}).then(function(r) {
+          return r.text().then(function(text) {
+            VirtualBrowser._currentHtml = text;
+            tab.title = VirtualBrowser.getPageTitle(url);
+            tab.isLoading = false;
+            EventBus.emit('browser:tab-updated', tab);
+            scheduleRender();
+          });
+        }).catch(function(e) {
+          VirtualBrowser._currentHtml = '<html><body style="font-family:sans-serif;padding:40px;color:#c00"><h2>Failed to load</h2><p>' + e.message + '</p><p>URL: ' + url + '</p></body></html>';
+          tab.isLoading = false;
+          tab.title = 'Error: ' + url;
+          EventBus.emit('browser:tab-updated', tab);
+          scheduleRender();
+        });
+      } else {
+        html = '<html><body style="font-family:sans-serif;padding:40px;color:#888"><h2>Network disabled</h2><p>Enable outbound in network settings to browse external sites.</p></body></html>';
+      }
     }
     this._currentHtml = html;
     var me = this;

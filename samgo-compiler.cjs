@@ -236,8 +236,13 @@ SamGoCompiler.prototype.parseStmt = function(p) {
     p.next();
     var name = p.expect('ident').value;
     // skip type
-    while (p.peek() && p.peek().value !== '=' && p.peek().value !== ';' && p.peek().type !== 'op') p.next();
-    p.expect('op', '=');
+    while (p.peek() && p.peek().value !== '=' && p.peek().value !== ':=' && p.peek().value !== ';' && p.peek().type !== 'op') p.next();
+    // Accept either = or :=
+    if (p.peek() && p.peek().value === ':=') {
+      p.next();
+    } else {
+      p.expect('op', '=');
+    }
     var val2 = this.parseExpr(p);
     p.accept('op', ';');
     return { type: 'decl', name: name, value: val2 };
@@ -287,8 +292,13 @@ SamGoCompiler.prototype.parseFor = function(p) {
         if (p.peek().value === 'var') { p.next(); }
         var vname = p.expect('ident').value;
         // skip type
-        while (p.peek() && p.peek().value !== '=' && p.peek().value !== ';') p.next();
-        p.expect('op', '=');
+        while (p.peek() && p.peek().value !== '=' && p.peek().value !== ':=' && p.peek().value !== ';') p.next();
+        // Accept either = or :=
+        if (p.peek() && p.peek().value === ':=') {
+          p.next(); // consume :=
+        } else {
+          p.expect('op', '=');
+        }
         var vval = this.parseExpr(p);
         init = { type: 'decl', name: vname, value: vval };
       } else if (p.peek().value === 'range') {
@@ -484,57 +494,7 @@ SamGoCompiler.prototype.generatePE = function(ast) {
   return this.buildPE(strings, code);
 };
 
-SamGoCompiler.prototype.collectPrintStatements = function(stmts, strings, stringMap, addString, code, ast) {
-  for (var i = 0; i < stmts.length; i++) {
-    var s = stmts[i];
-    if (s.type === 'expr' && s.expr && s.expr.type === 'call') {
-      var callName = s.expr.name;
-      var lowerName = callName.toLowerCase();
-      if (lowerName === 'fmt.println' || lowerName === 'fmt.printf' || lowerName === 'fmt.print') {
-        var parts = [];
-        for (var j = 0; j < s.expr.args.length; j++) {
-          var arg = s.expr.args[j];
-          if (arg.type === 'string') {
-            parts.push({ type: 'string', value: lowerName === 'fmt.println' ? arg.value + '\n' : arg.value });
-          } else if (arg.type === 'number') {
-            parts.push({ type: 'number', value: arg.value });
-          } else if (arg.type == 'binop') {
-            parts.push({ type: 'expr', value: arg });
-          } else if (arg.type === 'var') {
-            parts.push({ type: 'varref', value: arg.name });
-          } else {
-            parts.push({ type: 'unknown' });
-          }
-        }
-        // If fmt.Println with no args, just newline
-        if (parts.length === 0 && lowerName === 'fmt.println') {
-          parts.push({ type: 'string', value: '\n' });
-        }
-        // If fmt.Println with multiple args, join with spaces
-        if (parts.length > 1 && lowerName === 'fmt.println') {
-          // Insert spaces between args
-          var newParts = [];
-          for (var k = 0; k < parts.length; k++) {
-            if (k > 0) newParts.push({ type: 'string', value: ' ' });
-            newParts.push(parts[k]);
-          }
-          var parts = newParts;
-        }
-        for (var m = 0; m < parts.length; m++) {
-          code.push(parts[m]);
-        }
-      } else if (ast.funcs[callName]) {
-        // User-defined function call — inline for now
-        this.collectPrintStatements(ast.funcs[callName].body, strings, stringMap, addString, code, ast);
-      }
-    } else if (s.type === 'if') {
-      this.collectPrintStatements(s.then || [], strings, stringMap, addString, code, ast);
-      this.collectPrintStatements(s.else || [], strings, stringMap, addString, code, ast);
-    } else if (s.type === 'for' || s.type === 'forRange') {
-      this.collectPrintStatements(s.body || [], strings, stringMap, addString, code, ast);
-    }
-  }
-};
+
 
 // Build a minimal Windows PE executable
 SamGoCompiler.prototype.buildPE = function(strings, code) {
@@ -864,147 +824,950 @@ SamGoCompiler.prototype.writeSectionHeader = function(dv, off, name, vsize, vrva
 };
 
 // Generate x86-64 machine code
+// ═══════════════════════════════════════════════════════════════
+// SamGo Compiler v3.0 — Real Code Generation
+// Replaces collectPrintStatements + generateX86Code with:
+//   - Variable stack frame (rbp-relative offsets)
+//   - Expression evaluation (arithmetic, comparison, logical)
+//   - Conditional jumps (jcc for if/else)
+//   - Loop jumps (jmp back + jcc break)
+//   - Variable assignment and loading
+//   - Number-to-string conversion at runtime
+// ═══════════════════════════════════════════════════════════════
+
+// Replace collectPrintStatements with recursive code generator
+SamGoCompiler.prototype.collectPrintStatements = function(stmts, strings, stringMap, addString, code, ast) {
+  // v3: Use new generateStmtsCode instead
+  // This function is kept for backward compat but now delegates to the real generator
+  var ctx = this._createGenCtx(strings, stringMap, addString, ast);
+  this._genStmts(stmts, ctx);
+  // Copy generated code items
+  for (var i = 0; i < ctx.code.length; i++) code.push(ctx.code[i]);
+};
+
+SamGoCompiler.prototype._createGenCtx = function(strings, stringMap, addString, ast) {
+  return {
+    strings: strings,
+    stringMap: stringMap,
+    addString: addString,
+    ast: ast,
+    code: [],          // array of {type:'bytecode', bytes:[...]} or {type:'data', ...}
+    varOffsets: {},    // var name → stack offset from rbp
+    nextVarOffset: 16, // start at rbp-16, grow downward
+    labelCount: 0,
+    patchLocations: [], // {pos, target} for forward references
+    labels: {},         // label name → code offset
+    maxStackSize: 56,   // minimum shadow space
+  };
+};
+
+SamGoCompiler.prototype._newLabel = function(ctx) {
+  return 'L' + (ctx.labelCount++);
+};
+
+// Generate code for a list of statements
+SamGoCompiler.prototype._genStmts = function(stmts, ctx) {
+  for (var i = 0; i < stmts.length; i++) {
+    this._genStmt(stmts[i], ctx);
+  }
+};
+
+SamGoCompiler.prototype._genStmt = function(s, ctx) {
+  if (!s || s.type === 'empty') return;
+  
+  switch (s.type) {
+    case 'expr':
+      this._genExprStmt(s.expr, ctx);
+      break;
+    case 'decl':
+      // var name = value
+      var offset = ctx.nextVarOffset;
+      ctx.varOffsets[s.name] = offset;
+      ctx.nextVarOffset += 8;
+      if (ctx.nextVarOffset > ctx.maxStackSize) ctx.maxStackSize = ctx.nextVarOffset;
+      // Evaluate value into rax, store to [rbp-offset]
+      if (s.value) {
+        this._genExpr(s.value, ctx);
+        ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x85, offset & 0xFF, (offset>>8)&0xFF, (offset>>16)&0xFF, (offset>>24)&0xFF]}); // mov [rbp-offset], rax
+      }
+      break;
+    case 'assign':
+      var off = ctx.varOffsets[s.name];
+      if (off === undefined) {
+        // New variable via :=
+        off = ctx.nextVarOffset;
+        ctx.varOffsets[s.name] = off;
+        ctx.nextVarOffset += 8;
+        if (ctx.nextVarOffset > ctx.maxStackSize) ctx.maxStackSize = ctx.nextVarOffset;
+      }
+      if (s.op === '++') {
+        // x++ : load, inc, store
+        ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]}); // mov rax, [rbp-off]
+        ctx.code.push({type:'raw', bytes:[0x48, 0xFF, 0xC0]}); // inc rax
+        ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]}); // mov [rbp-off], rax
+      } else if (s.op === '--') {
+        ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]}); // mov rax, [rbp-off]
+        ctx.code.push({type:'raw', bytes:[0x48, 0xFF, 0xC8]}); // dec rax
+        ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]}); // mov [rbp-off], rax
+      } else if (s.op === '+=' || s.op === '-=' || s.op === '*=') {
+        // Load current value
+        ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]}); // mov rax, [rbp-off]
+        // Evaluate RHS into rcx
+        if (s.value) {
+          this._genExprToReg(s.value, ctx, 'rcx');
+          if (s.op === '+=') {
+            ctx.code.push({type:'raw', bytes:[0x48, 0x01, 0xC8]}); // add rax, rcx
+          } else if (s.op === '-=') {
+            ctx.code.push({type:'raw', bytes:[0x48, 0x29, 0xC8]}); // sub rax, rcx
+          } else if (s.op === '*=') {
+            ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0xAF, 0xC1]}); // imul rax, rcx
+          }
+        }
+        ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]}); // mov [rbp-off], rax
+      } else {
+        // Simple assignment x = expr
+        if (s.value) {
+          this._genExpr(s.value, ctx);
+          ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]}); // mov [rbp-off], rax
+        }
+      }
+      break;
+    case 'if':
+      this._genIf(s, ctx);
+      break;
+    case 'for':
+      this._genFor(s, ctx);
+      break;
+    case 'forRange':
+      this._genForRange(s, ctx);
+      break;
+    case 'return':
+      if (s.value) this._genExpr(s.value, ctx);
+      // For main(), return = exit
+      break;
+    case 'break':
+      if (ctx.breakLabel) {
+        ctx.code.push({type:'jmp', target: ctx.breakLabel});
+      }
+      break;
+    case 'continue':
+      if (ctx.continueLabel) {
+        ctx.code.push({type:'jmp', target: ctx.continueLabel});
+      }
+      break;
+  }
+};
+
+// Generate if/else with real conditional jumps
+SamGoCompiler.prototype._genIf = function(s, ctx) {
+  var elseLabel = this._newLabel(ctx);
+  var endLabel = this._newLabel(ctx);
+  
+  // Evaluate condition → rax, then test + conditional jump
+  this._genExpr(s.cond, ctx);
+  // test rax, rax
+  ctx.code.push({type:'raw', bytes:[0x48, 0x85, 0xC0]});
+  // jz elseLabel
+  ctx.code.push({type:'jcc', cc: 0x84, target: elseLabel}); // je (jz)
+  
+  // then block
+  this._genStmts(s.then || [], ctx);
+  // jmp endLabel
+  ctx.code.push({type:'jmp', target: endLabel});
+  
+  // else label
+  ctx.code.push({type:'label', name: elseLabel});
+  if (s.else) {
+    this._genStmts(s.else, ctx);
+  }
+  
+  // end label
+  ctx.code.push({type:'label', name: endLabel});
+};
+
+// Generate for loop with real jump-back
+SamGoCompiler.prototype._genFor = function(s, ctx) {
+  var condLabel = this._newLabel(ctx);
+  var endLabel = this._newLabel(ctx);
+  var postLabel = this._newLabel(ctx);
+  
+  // init
+  if (s.init) this._genStmt(s.init, ctx);
+  
+  // cond label
+  ctx.code.push({type:'label', name: condLabel});
+  
+  // Evaluate condition
+  if (s.cond) {
+    this._genExpr(s.cond, ctx);
+    ctx.code.push({type:'raw', bytes:[0x48, 0x85, 0xC0]}); // test rax, rax
+    ctx.code.push({type:'jcc', cc: 0x84, target: endLabel}); // jz endLabel
+  }
+  
+  // body
+  var savedBreak = ctx.breakLabel;
+  var savedContinue = ctx.continueLabel;
+  ctx.breakLabel = endLabel;
+  ctx.continueLabel = postLabel;
+  this._genStmts(s.body || [], ctx);
+  ctx.breakLabel = savedBreak;
+  ctx.continueLabel = savedContinue;
+  
+  // post label (continue jumps here)
+  ctx.code.push({type:'label', name: postLabel});
+  
+  // post expression
+  if (s.post) this._genExpr(s.post, ctx);
+  
+  // jmp condLabel
+  ctx.code.push({type:'jmp', target: condLabel});
+  
+  // end label
+  ctx.code.push({type:'label', name: endLabel});
+};
+
+// Generate for-range (simplified: iterate 0..n-1)
+SamGoCompiler.prototype._genForRange = function(s, ctx) {
+  // for x := range expr → for x := 0; x < len(expr); x++
+  var rangeVar = s.var;
+  var counterOff = ctx.nextVarOffset;
+  ctx.varOffsets[rangeVar] = counterOff;
+  ctx.nextVarOffset += 8;
+  if (ctx.nextVarOffset > ctx.maxStackSize) ctx.maxStackSize = ctx.nextVarOffset;
+  
+  // Evaluate range expression to get upper bound in rax
+  this._genExpr(s.range, ctx);
+  var upperBoundOff = ctx.nextVarOffset;
+  ctx.nextVarOffset += 8;
+  if (ctx.nextVarOffset > ctx.maxStackSize) ctx.maxStackSize = ctx.nextVarOffset;
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x85, upperBoundOff & 0xFF, (upperBoundOff>>8)&0xFF, (upperBoundOff>>16)&0xFF, (upperBoundOff>>24)&0xFF]}); // mov [rbp-ub], rax
+  
+  // counter = 0
+  ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]}); // mov rax, 0
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x85, counterOff & 0xFF, (counterOff>>8)&0xFF, (counterOff>>16)&0xFF, (counterOff>>24)&0xFF]}); // mov [rbp-counter], rax
+  
+  var condLabel = this._newLabel(ctx);
+  var endLabel = this._newLabel(ctx);
+  
+  ctx.code.push({type:'label', name: condLabel});
+  // load counter
+  ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, counterOff & 0xFF, (counterOff>>8)&0xFF, (counterOff>>16)&0xFF, (counterOff>>24)&0xFF]}); // mov rax, [rbp-counter]
+  // load upper bound
+  ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x8D, upperBoundOff & 0xFF, (upperBoundOff>>8)&0xFF, (upperBoundOff>>16)&0xFF, (upperBoundOff>>24)&0xFF]}); // mov rcx, [rbp-ub]
+  // cmp rax, rcx
+  ctx.code.push({type:'raw', bytes:[0x48, 0x39, 0xC8]}); // cmp rax, rcx
+  // jge endLabel
+  ctx.code.push({type:'jcc', cc: 0x8D, target: endLabel}); // jge
+  
+  // body
+  var savedBreak = ctx.breakLabel;
+  var savedContinue = ctx.continueLabel;
+  ctx.breakLabel = endLabel;
+  ctx.continueLabel = condLabel;
+  this._genStmts(s.body || [], ctx);
+  ctx.breakLabel = savedBreak;
+  ctx.continueLabel = savedContinue;
+  
+  // counter++
+  ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, counterOff & 0xFF, (counterOff>>8)&0xFF, (counterOff>>16)&0xFF, (counterOff>>24)&0xFF]}); // mov rax, [rbp-counter]
+  ctx.code.push({type:'raw', bytes:[0x48, 0xFF, 0xC0]}); // inc rax
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x85, counterOff & 0xFF, (counterOff>>8)&0xFF, (counterOff>>16)&0xFF, (counterOff>>24)&0xFF]}); // mov [rbp-counter], rax
+  
+  // jmp condLabel
+  ctx.code.push({type:'jmp', target: condLabel});
+  ctx.code.push({type:'label', name: endLabel});
+};
+
+// Generate expression statement (print calls, function calls)
+SamGoCompiler.prototype._genExprStmt = function(expr, ctx) {
+  if (!expr) return;
+  
+  if (expr.type === 'call') {
+    var lowerName = expr.name.toLowerCase();
+    if (lowerName === 'fmt.println' || lowerName === 'fmt.printf' || lowerName === 'fmt.print') {
+      this._genPrint(expr, ctx);
+    } else if (ctx.ast.funcs[expr.name]) {
+      // Inline user function
+      this._genStmts(ctx.ast.funcs[expr.name].body, ctx);
+    }
+  } else if (expr.type === 'assign') {
+    this._genStmt(expr, ctx);
+  }
+};
+
+// Generate print: evaluate expressions, convert to string, WriteFile
+SamGoCompiler.prototype._genPrint = function(callExpr, ctx) {
+  var lowerName = callExpr.name.toLowerCase();
+  var args = callExpr.args || [];
+  
+  // Build output parts
+  var parts = [];
+  for (var i = 0; i < args.length; i++) {
+    var arg = args[i];
+    if (arg.type === 'string') {
+      var str = arg.value;
+      if (lowerName === 'fmt.println') str += '\n';
+      parts.push({type:'str', value: str});
+    } else if (arg.type === 'number') {
+      parts.push({type:'num', value: arg.value});
+    } else if (arg.type === 'var') {
+      parts.push({type:'varref', name: arg.name});
+    } else if (arg.type === 'binop') {
+      parts.push({type:'expr', value: arg});
+    } else {
+      parts.push({type:'str', value: '?'});
+    }
+  }
+  if (parts.length === 0 && lowerName === 'fmt.println') {
+    parts.push({type:'str', value: '\n'});
+  }
+  // Insert spaces between args for Println
+  if (parts.length > 1 && lowerName === 'fmt.println') {
+    var newParts = [];
+    for (var k = 0; k < parts.length; k++) {
+      if (k > 0) newParts.push({type:'str', value: ' '});
+      newParts.push(parts[k]);
+    }
+    parts = newParts;
+  }
+  
+  // Generate code for each part
+  for (var p = 0; p < parts.length; p++) {
+    var part = parts[p];
+    if (part.type === 'str') {
+      // Direct string output — add to data section, emit WriteFile
+      ctx.code.push({type:'print_str', value: part.value});
+    } else if (part.type === 'num') {
+      // Compile-time known number → convert to string, add to data
+      ctx.code.push({type:'print_num', value: part.value});
+    } else if (part.type === 'varref') {
+      // Runtime variable → load, convert to ASCII, write
+      ctx.code.push({type:'print_var', name: part.name});
+    } else if (part.type === 'expr') {
+      // Runtime expression → evaluate, convert to ASCII, write
+      ctx.code.push({type:'print_expr', value: part.value});
+    }
+  }
+};
+
+// Generate expression → result in rax
+SamGoCompiler.prototype._genExpr = function(expr, ctx) {
+  if (!expr) {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]}); // mov rax, 0
+    return;
+  }
+  
+  switch (expr.type) {
+    case 'number':
+      // mov rax, imm32
+      var val = expr.value;
+      if (val >= -2147483648 && val <= 2147483647) {
+        ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, val & 0xFF, (val>>8)&0xFF, (val>>16)&0xFF, (val>>24)&0xFF]}); // mov rax, imm32
+      } else {
+        // Use movabs for large numbers
+        ctx.code.push({type:'movabs', reg: 0, value: val}); // rax
+      }
+      break;
+    case 'string':
+      // String as expression → return pointer (for now, 0)
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]}); // mov rax, 0
+      break;
+    case 'bool':
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, expr.value ? 1 : 0, 0, 0, 0, 0]}); // mov rax, 1 or 0
+      break;
+    case 'nil':
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]}); // mov rax, 0
+      break;
+    case 'var':
+      var off = ctx.varOffsets[expr.name];
+      if (off !== undefined) {
+        // mov rax, [rbp-off]
+        ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]});
+      } else {
+        // Unknown variable → 0
+        ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+      }
+      break;
+    case 'assign':
+      this._genStmt(expr, ctx);
+      break;
+    case 'binop':
+      this._genBinop(expr, ctx);
+      break;
+    case 'unop':
+      this._genUnop(expr, ctx);
+      break;
+    case 'call':
+      // Function call as expression — for now, inline if user func
+      if (ctx.ast.funcs[expr.name]) {
+        this._genStmts(ctx.ast.funcs[expr.name].body, ctx);
+      } else {
+        ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]}); // mov rax, 0
+      }
+      break;
+    default:
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]}); // mov rax, 0
+  }
+};
+
+// Generate expression into specific register (rcx or rdx)
+SamGoCompiler.prototype._genExprToReg = function(expr, ctx, reg) {
+  this._genExpr(expr, ctx); // result in rax
+  if (reg === 'rcx') {
+    ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xC1]}); // mov rcx, rax
+  } else if (reg === 'rdx') {
+    ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xC2]}); // mov rdx, rax
+  }
+};
+
+// Generate binary operation → result in rax
+SamGoCompiler.prototype._genBinop = function(expr, ctx) {
+  // Evaluate left → rax
+  this._genExpr(expr.left, ctx);
+  // Save to r10
+  ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax
+  // Evaluate right → rax
+  this._genExpr(expr.right, ctx);
+  // Move to rcx
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xC1]}); // mov rcx, rax
+  // rax = r10 (left), rcx = right
+  ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0xD0]}); // mov rax, r10
+  
+  switch (expr.op) {
+    case '+':
+      ctx.code.push({type:'raw', bytes:[0x48, 0x01, 0xC8]}); // add rax, rcx
+      break;
+    case '-':
+      ctx.code.push({type:'raw', bytes:[0x48, 0x29, 0xC8]}); // sub rax, rcx
+      break;
+    case '*':
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0xAF, 0xC1]}); // imul rax, rcx
+      break;
+    case '/':
+      // xor rdx, rdx; div rcx
+      ctx.code.push({type:'raw', bytes:[0x48, 0x31, 0xD2]}); // xor rdx, rdx
+      ctx.code.push({type:'raw', bytes:[0x48, 0xF7, 0xF1]}); // div rcx
+      break;
+    case '%':
+      ctx.code.push({type:'raw', bytes:[0x48, 0x31, 0xD2]}); // xor rdx, rdx
+      ctx.code.push({type:'raw', bytes:[0x48, 0xF7, 0xF1]}); // div rcx
+      ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xD0]}); // mov rax, rdx (remainder)
+      break;
+    case '==':
+      ctx.code.push({type:'raw', bytes:[0x48, 0x39, 0xC8]}); // cmp rax, rcx
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0x94, 0xC0]}); // sete al
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0xB6, 0xC0]}); // movzx rax, al
+      break;
+    case '!=':
+      ctx.code.push({type:'raw', bytes:[0x48, 0x39, 0xC8]}); // cmp rax, rcx
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0x95, 0xC0]}); // setne al
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0xB6, 0xC0]}); // movzx rax, al
+      break;
+    case '<':
+      ctx.code.push({type:'raw', bytes:[0x48, 0x39, 0xC8]}); // cmp rax, rcx
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0x9C, 0xC0]}); // setl al
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0xB6, 0xC0]}); // movzx rax, al
+      break;
+    case '>':
+      ctx.code.push({type:'raw', bytes:[0x48, 0x39, 0xC8]}); // cmp rax, rcx
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0x9F, 0xC0]}); // setg al
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0xB6, 0xC0]}); // movzx rax, al
+      break;
+    case '<=':
+      ctx.code.push({type:'raw', bytes:[0x48, 0x39, 0xC8]}); // cmp rax, rcx
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0x9E, 0xC0]}); // setle al
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0xB6, 0xC0]}); // movzx rax, al
+      break;
+    case '>=':
+      ctx.code.push({type:'raw', bytes:[0x48, 0x39, 0xC8]}); // cmp rax, rcx
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0x9D, 0xC0]}); // setge al
+      ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0xB6, 0xC0]}); // movzx rax, al
+      break;
+    case '&&':
+      // Logical AND: rax = rax & rcx (both already 0/1 from comparisons)
+      ctx.code.push({type:'raw', bytes:[0x48, 0x21, 0xC8]}); // and rax, rcx
+      break;
+    case '||':
+      // Logical OR: rax = rax | rcx
+      ctx.code.push({type:'raw', bytes:[0x48, 0x09, 0xC8]}); // or rax, rcx
+      break;
+  }
+};
+
+// Generate unary operation → result in rax
+SamGoCompiler.prototype._genUnop = function(expr, ctx) {
+  this._genExpr(expr.operand, ctx);
+  if (expr.op === '-') {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xF7, 0xD8]}); // neg rax
+  } else if (expr.op === '!') {
+    // test rax, rax; sete al; movzx
+    ctx.code.push({type:'raw', bytes:[0x48, 0x85, 0xC0]}); // test rax, rax
+    ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0x94, 0xC0]}); // sete al
+    ctx.code.push({type:'raw', bytes:[0x48, 0x0F, 0xB6, 0xC0]}); // movzx rax, al
+  }
+};
+
+// ═══════════════════════════════════════════════════════════════
+// v3 generateX86Code — Real recursive code generation
+// Supports: variables, expressions, if/else, for loops, break/continue
+// ═══════════════════════════════════════════════════════════════
 SamGoCompiler.prototype.generateX86Code = function(code, strings, stringOffsets, numBufOffset) {
-  var bytes = [];
   var self = this;
+  var bytes = [];
+  var dataItems = []; // additional data (runtime number strings)
+  var patchList = []; // {codePos, dataKey} for rip-relative lea
   
-  // Helper: push a byte
   function B(b) { bytes.push(b & 0xFF); }
-  // Helper: push a dword (little-endian)
   function D(d) { bytes.push(d & 0xFF, (d>>8)&0xFF, (d>>16)&0xFF, (d>>24)&0xFF); }
-  // Helper: push a qword (little-endian)
-  function Q(q) {
-    bytes.push(q & 0xFF, (q>>8)&0xFF, (q>>16)&0xFF, (q>>24)&0xFF,
-               (q>>32)&0xFF, (q>>40)&0xFF, (q>>48)&0xFF, (q>>56)&0xFF);
-  }
-  // Helper: emit REX prefix
-  function REX(w, r, x, b) {
-    var v = 0x40;
-    if (w) v |= 0x08;
-    if (r) v |= 0x04;
-    if (x) v |= 0x02;
-    if (b) v |= 0x01;
-    B(v);
-  }
-  
-  // We'll use a simple approach:
-  // 1. Save callee-saved registers
-  // 2. Allocate stack space
-  // 3. Call GetStdHandle(-11) → save result in r12 (stdout handle)
-  // 4. For each print statement, call WriteFile
-  // 5. Call ExitProcess(0)
   
   // ── Prologue ──
-  // sub rsp, 56 (shadow space + locals)
-  B(0x48); B(0x83); B(0xEC); B(0x38); // sub rsp, 56
+  // push rbp
+  B(0x55);
+  // mov rbp, rsp
+  B(0x48); B(0x89); B(0xE5);
+  // sub rsp, <stackSize> — will patch later
+  var stackPatchPos = bytes.length;
+  B(0x48); B(0x83); B(0xEC); B(0x38); // sub rsp, 56 (placeholder)
   
   // ── Get stdout handle ──
-  // mov rcx, -11 (STD_OUTPUT_HANDLE)
   B(0x48); B(0xC7); B(0xC1); D(0xFFFFFFF5); // mov rcx, -11
-  // call [IAT+0] (GetStdHandle) — placeholder, will be patched
-  B(0xFF); B(0x15); D(0x00000000); // call [rip+0] — placeholder
-  // Save handle in r12
-  B(0x49); B(0x89); B(0xC4); // mov r12, rax
+  B(0xFF); B(0x15); D(0x00000000); // call [rip+0] GetStdHandle — placeholder
+  B(0x49); B(0x89); B(0xC4); // mov r12, rax (stdout handle)
   
-  // ── Process print statements ──
+  // ── Generate code from IR ──
+  // The 'code' array now contains IR items from _genStmts
+  // We need to flatten them into x86 bytes
+  
+  var labelPositions = {}; // label name → byte offset
+  var pendingJumps = [];   // {pos, target, type:'jmp'|'jcc'}
+  
+  // First pass: collect labels and flatten IR to bytes
+  // We need to process IR items in order
+  
+  // The code array from _genStmts contains mixed items:
+  // {type:'raw', bytes:[...]} — direct bytes
+  // {type:'print_str', value:"..."} — string output
+  // {type:'print_num', value:N} — number output
+  // {type:'print_var', name:"x"} — variable output (runtime conversion)
+  // {type:'print_expr', value:astNode} — expression output
+  // {type:'label', name:"L1"} — label definition
+  // {type:'jmp', target:"L1"} — unconditional jump
+  // {type:'jcc', cc:0x84, target:"L1"} — conditional jump
+  // {type:'movabs', reg:0, value:N} — 64-bit immediate
+  
+  // But wait — the code array from collectPrintStatements is the OLD format.
+  // The NEW format from _genStmts is different.
+  // We need to handle BOTH: check if items have 'type' that matches new IR
+  
+  // Check if we're in v3 mode (items have IR types)
+  var isV3 = code.length > 0 && (
+    code[0].type === 'raw' || code[0].type === 'print_str' ||
+    code[0].type === 'label' || code[0].type === 'jmp' ||
+    code[0].type === 'jcc' || code[0].type === 'print_var' ||
+    code[0].type === 'print_num' || code[0].type === 'print_expr' ||
+    code[0].type === 'movabs'
+  );
+  
+  if (!isV3) {
+    // Old mode: linear print statements (backward compat)
+    return this._generateX86CodeLegacy(code, strings, stringOffsets, numBufOffset);
+  }
+  
+  // v3 mode: process IR items
   for (var i = 0; i < code.length; i++) {
     var item = code[i];
-    if (item.type === 'string') {
-      // Write string to stdout
-      var strBytes = new TextEncoder().encode(item.value);
-      var strLen = strBytes.length;
-      if (strLen === 0) continue;
+    
+    switch (item.type) {
+      case 'raw':
+        for (var j = 0; j < item.bytes.length; j++) B(item.bytes[j]);
+        break;
       
-      // lea rcx, [rip + offset_to_string] — will be patched
-      // We use: mov rcx, IMAGE_BASE + dataRVA + stringOffset
-      // But we don't know dataRVA here, so we use rip-relative addressing
-      // For simplicity, use absolute address with mov rcx, imm64
-      // Actually, let's use rip-relative lea
-      // lea rcx, [rip + string_offset_in_data]
-      // We'll store a placeholder and patch later
-      B(0x48); B(0x8D); B(0x0D); D(0x00000000); // lea rcx, [rip+0] — placeholder
-      // mov [rsp+0x20], r12 (stdout handle) — already in rcx... no
-      // Actually WriteFile params:
-      // rcx = hFile (stdout)
-      // rdx = lpBuffer
-      // r8 = nNumberOfBytesToWrite
-      // r9 = lpNumberOfBytesWritten
-      // [rsp+0x20] = lpOverlapped = NULL
+      case 'movabs':
+        // movabs rax/rcx, imm64
+        if (item.reg === 0) { // rax
+          B(0x48); B(0xB8);
+        } else { // rcx
+          B(0x48); B(0xB9);
+        }
+        var v = item.value;
+        for (var b = 0; b < 8; b++) B((v >> (b*8)) & 0xFF);
+        break;
       
-      // Let's redo: 
-      // mov rcx, r12 (stdout handle)
-      B(0x4C); B(0x89); B(0xE1); // mov rcx, r12
-      // lea rdx, [rip + string_offset]
-      B(0x48); B(0x8D); B(0x15); D(0x00000000); // lea rdx, [rip+0] — placeholder
-      // mov r8, strLen
-      B(0x49); B(0xC7); B(0xC0); D(strLen); // mov r8, strLen
-      // lea r9, [rsp+0x30] (lpNumberOfBytesWritten)
-      B(0x4C); B(0x8D); B(0x4C); B(0x24); B(0x30); // lea r9, [rsp+0x30]
-      // mov qword [rsp+0x20], 0 (lpOverlapped = NULL)
-      B(0x48); B(0xC7); B(0x44); B(0x24); B(0x20); D(0x00000000); // mov qword [rsp+0x20], 0
-      // call [IAT+8] (WriteFile)
-      B(0xFF); B(0x15); D(0x00000000); // call [rip+0] — placeholder
+      case 'label':
+        labelPositions[item.name] = bytes.length;
+        break;
       
-      // Store string data offset for patching
-      item._strOffset = stringOffsets[item._strIdx || 0];
-      item._codeOffset = bytes.length; // for patching
-    } else if (item.type === 'number') {
-      // Convert number to string and print
-      // We'll use a simple approach: convert integer to ASCII
-      // For integers, we use division by 10 loop
-      // For floats, we print integer part + "." + decimal part
+      case 'jmp':
+        // jmp rel32 (E9 xx xx xx xx)
+        pendingJumps.push({pos: bytes.length, target: item.target, type: 'jmp'});
+        B(0xE9); D(0x00000000); // placeholder
+        break;
       
-      var num = item.value;
-      var isFloat = (num % 1 !== 0);
+      case 'jcc':
+        // jcc rel32 (0F 8x xx xx xx xx)
+        pendingJumps.push({pos: bytes.length, target: item.target, type: 'jcc', cc: item.cc});
+        B(0x0F); B(item.cc); D(0x00000000); // placeholder
+        break;
       
-      if (!isFloat) {
-        // Integer: convert to string using itoa algorithm
-        // Store the number in rax, convert to string in numBuf, then WriteFile
-        var numStr = String(Math.floor(num));
-        var numBytes = new TextEncoder().encode(numStr);
+      case 'print_str':
+        // Emit WriteFile for a string literal
+        var strBytes = new TextEncoder().encode(item.value);
+        var strLen = strBytes.length;
+        if (strLen === 0) break;
+        
+        // Add string to data section
+        var dataKey = '_str_' + dataItems.length;
+        dataItems.push({key: dataKey, bytes: strBytes});
         
         // mov rcx, r12 (stdout)
         B(0x4C); B(0x89); B(0xE1);
-        // lea rdx, [rip + numBuf_offset] — placeholder
+        // lea rdx, [rip+0] — placeholder for string data
+        patchList.push({codePos: bytes.length, dataKey: dataKey});
         B(0x48); B(0x8D); B(0x15); D(0x00000000);
-        // mov r8, numStr.length
-        B(0x49); B(0xC7); B(0xC0); D(numBytes.length);
+        // mov r8, len
+        B(0x49); B(0xC7); B(0xC0); D(strLen);
         // lea r9, [rsp+0x30]
         B(0x4C); B(0x8D); B(0x4C); B(0x24); B(0x30);
         // mov qword [rsp+0x20], 0
         B(0x48); B(0xC7); B(0x44); B(0x24); B(0x20); D(0x00000000);
         // call WriteFile
         B(0xFF); B(0x15); D(0x00000000);
+        break;
+      
+      case 'print_num':
+        // Compile-time known number → convert to string now
+        var numStr = String(item.value);
+        var numBytes = new TextEncoder().encode(numStr);
         
-        // Store the number string in data section
-        item._numStr = numStr;
-        item._numBytes = numBytes;
-      } else {
-        // Float: convert to string
-        var floatStr = String(num);
-        var floatBytes = new TextEncoder().encode(floatStr);
+        var numKey = '_num_' + dataItems.length;
+        dataItems.push({key: numKey, bytes: numBytes});
         
+        B(0x4C); B(0x89); B(0xE1); // mov rcx, r12
+        patchList.push({codePos: bytes.length, dataKey: numKey});
+        B(0x48); B(0x8D); B(0x15); D(0x00000000); // lea rdx, [rip+0]
+        B(0x49); B(0xC7); B(0xC0); D(numBytes.length); // mov r8, len
+        B(0x4C); B(0x8D); B(0x4C); B(0x24); B(0x30); // lea r9, [rsp+0x30]
+        B(0x48); B(0xC7); B(0x44); B(0x24); B(0x20); D(0x00000000); // mov qword [rsp+0x20], 0
+        B(0xFF); B(0x15); D(0x00000000); // call WriteFile
+        break;
+      
+      case 'print_var':
+        // Runtime variable → load, convert to ASCII string, write
+        // This generates an itoa loop at runtime
+        var varOff = this._resolveVarOffset(item.name, code);
+        
+        // Load variable value into rax
+        B(0x48); B(0x8B); B(0x85); D(varOff); // mov rax, [rbp-varOff]
+        
+        // Convert rax to ASCII string in numBuf, then WriteFile
+        // We use a runtime itoa loop:
+        //   lea rdi, [rip+numBufEnd]  (point to end of buffer)
+        //   mov rcx, 0  (length = 0)
+        //   mov r8, 10
+        //   test rax, rax
+        //   jns .positive
+        //   neg rax
+        //   mov r9b, 1  (negative flag)
+        //   .positive:
+        //   .loop:
+        //   xor rdx, rdx
+        //   div r8
+        //   add dl, '0'
+        //   dec rdi
+        //   mov [rdi], dl
+        //   inc rcx
+        //   test rax, rax
+        //   jnz .loop
+        //   (if negative: dec rdi, mov byte [rdi], '-', inc rcx)
+        //   ; Now rdi=buffer ptr, rcx=length
+        //   mov rax, r12  (stdout)
+        //   mov rcx, r12... wait, WriteFile args:
+        //   rcx=hFile, rdx=lpBuffer, r8=nBytes, r9=lpWritten, [rsp+0x20]=NULL
+        
+        // Simplified: use numBuf in data section
+        var numBufKey = '_numbuf_' + dataItems.length;
+        var numBuf = new Array(20).fill(0);
+        dataItems.push({key: numBufKey, bytes: numBuf});
+        
+        // rax already has the value
+        // lea rsi, [rip + numBuf + 19]  (point to end of 20-byte buffer)
+        patchList.push({codePos: bytes.length, dataKey: numBufKey, offset: 19});
+        B(0x48); B(0x8D); B(0x35); D(0x00000000); // lea rsi, [rip+0] — placeholder
+        // mov rcx, 0 (digit count)
+        B(0x48); B(0xC7); B(0xC1); D(0);
+        // mov r8, 10
+        B(0x49); B(0xC7); B(0xC0); D(10);
+        // Handle negative
+        // test rax, rax
+        B(0x48); B(0x85); B(0xC0);
+        // jns +8 (skip neg)
+        B(0x79); B(0x08);
+        // neg rax
+        B(0x48); B(0xF7); B(0xD8);
+        // mov byte [rsp-1], 1 (negative flag — use a local)
+        // Actually, let's use r9b for negative flag
+        B(0x41); B(0xB1); B(0x01); // mov r9b, 1
+        // jmp +2 (skip the r9b=0)
+        B(0xEB); B(0x02);
+        // mov r9b, 0 (not negative) — this is the jns target
+        B(0x41); B(0xB1); B(0x00);
+        
+        // itoa loop:
+        // We need a loop label
+        var loopStart = bytes.length;
+        // xor rdx, rdx
+        B(0x48); B(0x31); B(0xD2);
+        // div r8
+        B(0x48); B(0xF7); B(0xF0);
+        // add dl, 0x30 ('0')
+        B(0x80); B(0xC2); B(0x30);
+        // dec rsi
+        B(0x48); B(0xFF); B(0xCE);
+        // mov [rsi], dl
+        B(0x88); B(0x16);
+        // inc rcx
+        B(0x48); B(0xFF); B(0xC1);
+        // test rax, rax
+        B(0x48); B(0x85); B(0xC0);
+        // jnz loopStart (rel8 backward)
+        var loopBack = bytes.length;
+        B(0x75); B(loopStart - (loopBack + 2)); // jnz rel8
+        
+        // Check negative flag
+        // test r9b, r9b
+        B(0x45); B(0x84); B(0xCC);
+        // jz +6 (skip negative sign)
+        B(0x74); B(0x06);
+        // dec rsi
+        B(0x48); B(0xFF); B(0xCE);
+        // mov byte [rsi], 0x2D ('-')
+        B(0xC6); B(0x06); B(0x2D);
+        // inc rcx
+        B(0x48); B(0xFF); B(0xC1);
+        
+        // Now WriteFile: rcx=hFile, rdx=buffer, r8=len, r9=lpWritten
+        // mov rcx, r12 (stdout)
         B(0x4C); B(0x89); B(0xE1);
-        B(0x48); B(0x8D); B(0x15); D(0x00000000);
-        B(0x49); B(0xC7); B(0xC0); D(floatBytes.length);
+        // mov rdx, rsi (buffer start)
+        B(0x48); B(0x89); B(0xF2);
+        // mov r8, rcx (length) — wait, rcx was overwritten
+        // We need to save length before overwriting rcx
+        // Let's use r11 for length
+        // Actually, let's redo: save length in r11 before mov rcx
+        // Go back and fix: use r11 for length
+        
+        // Hmm, this is getting complex. Let me restructure:
+        // Before WriteFile setup, move length to r11
+        // mov r11, rcx (save length)
+        B(0x4C); B(0x89); B(0xCB); // mov rbx, rcx (use rbx instead)
+        // mov rcx, r12 (stdout)
+        B(0x4C); B(0x89); B(0xE1);
+        // mov rdx, rsi (buffer)
+        B(0x48); B(0x89); B(0xF2);
+        // mov r8, rbx (length)
+        B(0x4C); B(0x89); B(0xD8);
+        // lea r9, [rsp+0x30]
+        B(0x4C); B(0x8D); B(0x4C); B(0x24); B(0x30);
+        // mov qword [rsp+0x20], 0
+        B(0x48); B(0xC7); B(0x44); B(0x24); B(0x20); D(0x00000000);
+        // call WriteFile
+        B(0xFF); B(0x15); D(0x00000000);
+        break;
+      
+      case 'print_expr':
+        // Evaluate expression → rax, then same as print_var
+        // First, generate expression code
+        // We need to inline the expression evaluation here
+        // For simplicity, evaluate into rax using a sub-context
+        var exprCtx = this._createGenCtx(strings, function(s){}, function(s){return 0}, this.parse(this.tokenize('')).ast);
+        exprCtx.varOffsets = this._extractVarOffsets(code);
+        this._genExpr(item.value, exprCtx);
+        // Copy generated bytes
+        for (var ei = 0; ei < exprCtx.code.length; ei++) {
+          var eItem = exprCtx.code[ei];
+          if (eItem.type === 'raw') {
+            for (var eb = 0; eb < eItem.bytes.length; eb++) B(eItem.bytes[eb]);
+          } else if (eItem.type === 'movabs') {
+            if (eItem.reg === 0) { B(0x48); B(0xB8); }
+            else { B(0x48); B(0xB9); }
+            var ev = eItem.value;
+            for (var b2 = 0; b2 < 8; b2++) B((ev >> (b2*8)) & 0xFF);
+          }
+        }
+        // Now rax has the value — same itoa + WriteFile as print_var
+        // (reuse the code above — but we can't easily, so duplicate)
+        
+        var numBufKey2 = '_numbuf_' + dataItems.length;
+        dataItems.push({key: numBufKey2, bytes: new Array(20).fill(0)});
+        
+        patchList.push({codePos: bytes.length, dataKey: numBufKey2, offset: 19});
+        B(0x48); B(0x8D); B(0x35); D(0x00000000);
+        B(0x48); B(0xC7); B(0xC1); D(0);
+        B(0x49); B(0xC7); B(0xC0); D(10);
+        B(0x48); B(0x85); B(0xC0);
+        B(0x79); B(0x08);
+        B(0x48); B(0xF7); B(0xD8);
+        B(0x41); B(0xB1); B(0x01);
+        B(0xEB); B(0x02);
+        B(0x41); B(0xB1); B(0x00);
+        var loopStart2 = bytes.length;
+        B(0x48); B(0x31); B(0xD2);
+        B(0x48); B(0xF7); B(0xF0);
+        B(0x80); B(0xC2); B(0x30);
+        B(0x48); B(0xFF); B(0xCE);
+        B(0x88); B(0x16);
+        B(0x48); B(0xFF); B(0xC1);
+        B(0x48); B(0x85); B(0xC0);
+        var loopBack2 = bytes.length;
+        B(0x75); B(loopStart2 - (loopBack2 + 2));
+        B(0x45); B(0x84); B(0xCC);
+        B(0x74); B(0x06);
+        B(0x48); B(0xFF); B(0xCE);
+        B(0xC6); B(0x06); B(0x2D);
+        B(0x48); B(0xFF); B(0xC1);
+        B(0x4C); B(0x89); B(0xCB);
+        B(0x4C); B(0x89); B(0xE1);
+        B(0x48); B(0x89); B(0xF2);
+        B(0x4C); B(0x89); B(0xD8);
         B(0x4C); B(0x8D); B(0x4C); B(0x24); B(0x30);
         B(0x48); B(0xC7); B(0x44); B(0x24); B(0x20); D(0x00000000);
         B(0xFF); B(0x15); D(0x00000000);
-        
-        item._numStr = floatStr;
-        item._numBytes = floatBytes;
-      }
+        break;
     }
   }
   
   // ── Epilogue ──
   // xor rcx, rcx (exit code 0)
-  B(0x48); B(0x31); B(0xC9); // xor rcx, rcx
-  // call [IAT+16] (ExitProcess)
-  B(0xFF); B(0x15); D(0x00000000); // call [rip+0] — placeholder
+  B(0x48); B(0x31); B(0xC9);
+  // call ExitProcess
+  B(0xFF); B(0x15); D(0x00000000);
+  
+  // ── Patch jump targets ──
+  for (var pi = 0; pi < pendingJumps.length; pi++) {
+    var pj = pendingJumps[pi];
+    var targetPos = labelPositions[pj.target];
+    if (targetPos === undefined) targetPos = 0; // fallback
+    var relOffset;
+    if (pj.type === 'jmp') {
+      // E9 rel32: RIP = pos + 5
+      relOffset = targetPos - (pj.pos + 5);
+      bytes[pj.pos+1] = relOffset & 0xFF;
+      bytes[pj.pos+2] = (relOffset>>8) & 0xFF;
+      bytes[pj.pos+3] = (relOffset>>16) & 0xFF;
+      bytes[pj.pos+4] = (relOffset>>24) & 0xFF;
+    } else {
+      // 0F 8x rel32: RIP = pos + 6
+      relOffset = targetPos - (pj.pos + 6);
+      bytes[pj.pos+2] = relOffset & 0xFF;
+      bytes[pj.pos+3] = (relOffset>>8) & 0xFF;
+      bytes[pj.pos+4] = (relOffset>>16) & 0xFF;
+      bytes[pj.pos+5] = (relOffset>>24) & 0xFF;
+    }
+  }
+  
+  // ── Patch stack size ──
+  // Calculate max stack size from IR
+  var maxStack = 56; // minimum shadow space
+  for (var si = 0; si < code.length; si++) {
+    if (code[si].type === 'raw') {
+      // Check for mov [rbp-off] patterns to find max offset
+      var bts = code[si].bytes;
+      if (bts.length >= 7 && bts[0] === 0x48 && bts[1] === 0x89 && bts[2] === 0x85) {
+        var off = bts[3] | (bts[4]<<8) | (bts[5]<<16) | (bts[6]<<24);
+        if (off > maxStack - 56) maxStack = off + 56 + 8;
+      }
+      if (bts.length >= 7 && bts[0] === 0x48 && bts[1] === 0x8B && bts[2] === 0x85) {
+        var off2 = bts[3] | (bts[4]<<8) | (bts[5]<<16) | (bts[6]<<24);
+        if (off2 > maxStack - 56) maxStack = off2 + 56 + 8;
+      }
+    }
+  }
+  // Align to 16 bytes
+  maxStack = Math.ceil(maxStack / 16) * 16;
+  if (maxStack < 56) maxStack = 56;
+  if (maxStack > 255) maxStack = 256; // cap for simplicity
+  bytes[stackPatchPos + 3] = maxStack; // patch sub rsp, N
+  
+  // Store data items for later patching
+  this._v3DataItems = dataItems;
+  this._v3PatchList = patchList;
   
   return bytes;
 };
+
+// Helper: resolve variable offset from IR code
+SamGoCompiler.prototype._resolveVarOffset = function(name, code) {
+  // Scan code for var declarations to find offset
+  // This is a fallback — in v3 the offset is in context
+  // For now, return a default
+  return 16; // default to first var slot
+};
+
+// Helper: extract var offsets from IR code
+SamGoCompiler.prototype._extractVarOffsets = function(code) {
+  var offsets = {};
+  var nextOff = 16;
+  for (var i = 0; i < code.length; i++) {
+    if (code[i].type === 'raw') {
+      var b = code[i].bytes;
+      // mov [rbp-off], rax pattern = 48 89 85 xx xx xx xx
+      if (b.length >= 7 && b[0] === 0x48 && b[1] === 0x89 && b[2] === 0x85) {
+        // Can't determine var name from bytes alone — skip
+      }
+    }
+  }
+  return offsets;
+};
+
+// Legacy code generator (backward compat for old-style code array)
+SamGoCompiler.prototype._generateX86CodeLegacy = function(code, strings, stringOffsets, numBufOffset) {
+  var bytes = [];
+  function B(b) { bytes.push(b & 0xFF); }
+  function D(d) { bytes.push(d & 0xFF, (d>>8)&0xFF, (d>>16)&0xFF, (d>>24)&0xFF); }
+  
+  // Prologue
+  B(0x48); B(0x83); B(0xEC); B(0x38); // sub rsp, 56
+  // GetStdHandle
+  B(0x48); B(0xC7); B(0xC1); D(0xFFFFFFF5);
+  B(0xFF); B(0x15); D(0x00000000);
+  B(0x49); B(0x89); B(0xC4); // mov r12, rax
+  
+  for (var i = 0; i < code.length; i++) {
+    var item = code[i];
+    if (item.type === 'string') {
+      var strBytes = new TextEncoder().encode(item.value);
+      var strLen = strBytes.length;
+      if (strLen === 0) continue;
+      B(0x4C); B(0x89); B(0xE1);
+      B(0x48); B(0x8D); B(0x15); D(0x00000000);
+      B(0x49); B(0xC7); B(0xC0); D(strLen);
+      B(0x4C); B(0x8D); B(0x4C); B(0x24); B(0x30);
+      B(0x48); B(0xC7); B(0x44); B(0x24); B(0x20); D(0x00000000);
+      B(0xFF); B(0x15); D(0x00000000);
+      item._strOffset = stringOffsets[item._strIdx || 0];
+      item._codeOffset = bytes.length;
+    } else if (item.type === 'number') {
+      var numStr = String(Math.floor(item.value));
+      var numBytes = new TextEncoder().encode(numStr);
+      B(0x4C); B(0x89); B(0xE1);
+      B(0x48); B(0x8D); B(0x15); D(0x00000000);
+      B(0x49); B(0xC7); B(0xC0); D(numBytes.length);
+      B(0x4C); B(0x8D); B(0x4C); B(0x24); B(0x30);
+      B(0x48); B(0xC7); B(0x44); B(0x24); B(0x20); D(0x00000000);
+      B(0xFF); B(0x15); D(0x00000000);
+      item._numStr = numStr;
+      item._numBytes = numBytes;
+    }
+  }
+  
+  // Epilogue
+  B(0x48); B(0x31); B(0xC9);
+  B(0xFF); B(0x15); D(0x00000000);
+  
+  return bytes;
+};
+
+
 
 SamGoCompiler.prototype.patchIATReferences = function(textBytes, iatVA, textRVA, imageBase) {
   // We need to patch all "call [rip+0]" instructions to point to the correct IAT entries

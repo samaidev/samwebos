@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
           # 检查 script 标签匹配
-          SCRIPT_OPEN=$(grep -c '^<script>' web-dev-vm.html)
+          SCRIPT_OPEN=$(grep -cE '^<script(\s|>)' web-dev-vm.html)
           SCRIPT_CLOSE=$(grep -c '^</script>' web-dev-vm.html)
           if [ "$SCRIPT_OPEN" != "$SCRIPT_CLOSE" ]; then
             echo "❌ Script tag mismatch: $SCRIPT_OPEN open vs $SCRIPT_CLOSE close"

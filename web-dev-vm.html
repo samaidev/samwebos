@@ -20701,6 +20701,17 @@ self.onmessage = async (ev) => {
     return;
   }
   
+  // Handle language installation
+  if(m.op === 'installLang') {
+    try {
+      eval(m.code);
+      self.postMessage({type: 'langInstalled', ok: true, lang: m.lang});
+    } catch(e) {
+      self.postMessage({type: 'langInstalled', ok: false, lang: m.lang, error: e.message});
+    }
+    return;
+  }
+  
   if(m.op !== 'run') return;
   const post = (x) => self.postMessage(x);
   try{
@@ -21210,6 +21221,119 @@ var SamAPI = {
   },
 
   // ── Persistence ──
+  // ── Open Capability Layer (AI Extensibility) ──
+  // Allows AI to dynamically install new commands, languages, compilers, and tools
+  ext: {
+    // Registry of installed extensions
+    _registry: { commands: {}, languages: {}, compilers: {}, tools: {} },
+    
+    // Install a new shell command (like apt install)
+    // handler: function(args, stdin) -> string | {__async, __promise}
+    installCommand: function(name, handler, help) {
+      this._registry.commands[name] = { handler: handler, help: help || '', installed: Date.now() };
+      // Register in Shell
+      Shell._customCommands = Shell._customCommands || {};
+      Shell._customCommands[name] = handler;
+      return { ok: true, name: name, type: 'command', help: help };
+    },
+    
+    // Uninstall a command
+    uninstallCommand: function(name) {
+      delete this._registry.commands[name];
+      if (Shell._customCommands) delete Shell._customCommands[name];
+      return { ok: true, name: name };
+    },
+    
+    // Install a new language engine (like installing python/ruby)
+    // engineCode: JS source code that defines a run() function
+    // Returns { ok, lang } — after this, 'lang run file.ext' works in shell
+    installLanguage: function(lang, engineCode, exts) {
+      try {
+        // Execute engine code in Worker context
+        var w = SamWorker._ensure();
+        if (!w) return { ok: false, error: 'Worker not available' };
+        // Send to worker to eval the engine code
+        w.postMessage({ op: 'installLang', lang: lang, code: engineCode });
+        this._registry.languages[lang] = { exts: exts || [], installed: Date.now() };
+        return { ok: true, lang: lang, exts: exts || [] };
+      } catch(e) { return { ok: false, error: e.message }; }
+    },
+    
+    // Install a new compiler backend (like installing gcc/clang)
+    // compileFn: function(ast, goos, goarch) -> { ok, output, size, format }
+    installCompiler: function(target, compileFn) {
+      this._registry.compilers[target] = { fn: compileFn, installed: Date.now() };
+      return { ok: true, target: target };
+    },
+    
+    // Install a tool (like installing make/cmake/jq)
+    // handler: function(args, env) -> string | Promise<string>
+    installTool: function(name, handler, help) {
+      this._registry.tools[name] = { handler: handler, help: help || '', installed: Date.now() };
+      Shell._customCommands = Shell._customCommands || {};
+      Shell._customCommands[name] = handler;
+      return { ok: true, name: name, type: 'tool', help: help };
+    },
+    
+    // List all installed extensions
+    list: function() {
+      return {
+        commands: Object.keys(this._registry.commands),
+        languages: Object.keys(this._registry.languages),
+        compilers: Object.keys(this._registry.compilers),
+        tools: Object.keys(this._registry.tools)
+      };
+    },
+    
+    // Get capability manifest (what can this OS do right now?)
+    capabilities: function() {
+      var info = SamAPI.system.info();
+      var installed = this.list();
+      return {
+        os: info.name,
+        version: info.version,
+        languages: {
+          builtin: ['python', 'go', 'cpp', 'rust'],
+          installed: installed.languages,
+          total: ['python', 'go', 'cpp', 'rust'].concat(installed.languages)
+        },
+        compilers: {
+          builtin: ['go-cross-compile-7platforms'],
+          installed: installed.compilers,
+          targets: ['windows/amd64', 'windows/arm64', 'linux/amd64', 'linux/arm64', 'darwin/amd64', 'darwin/arm64', 'js/wasm']
+        },
+        shell: {
+          builtin: ['ls', 'cd', 'cat', 'echo', 'grep', 'wc', 'head', 'tail', 'sort', 'uniq', 'cut', 'tr', 'tee', 'mkdir', 'rm', 'cp', 'mv', 'touch', 'find', 'pwd', 'whoami', 'curl', 'wget', 'ping', 'git', 'go', 'python3', 'rustc', 'g++'],
+          installed: installed.commands.concat(installed.tools),
+          total: ['ls', 'cd', 'cat', 'echo', 'grep', 'wc', 'head', 'tail', 'sort', 'uniq', 'cut', 'tr', 'tee', 'mkdir', 'rm', 'cp', 'mv', 'touch', 'find', 'pwd', 'whoami', 'curl', 'wget', 'ping', 'git', 'go', 'python3', 'rustc', 'g++'].concat(installed.commands).concat(installed.tools)
+        },
+        filesystem: { type: 'AlpineFS', persistence: 'localStorage', maxStorage: '10MB' },
+        network: { type: 'SamNet', proxy: 'corsproxy-fallback', commands: ['curl', 'wget', 'ping'] },
+        git: { commands: 35, storage: 'localStorage' },
+        extensions: installed,
+        extensible: true
+      };
+    },
+    
+    // Evaluate code in OS context (powerful — AI can patch/extend anything)
+    eval: function(code) {
+      try {
+        var fn = new Function('SamAPI', 'Shell', 'AlpineFS', 'SamWorker', 'SamNet', code);
+        var result = fn(SamAPI, Shell, AlpineFS, SamWorker, SamNet);
+        return { ok: true, result: result };
+      } catch(e) { return { ok: false, error: e.message }; }
+    },
+    
+    // Get help for an extension
+    help: function(name) {
+      if (this._registry.commands[name]) return this._registry.commands[name].help;
+      if (this._registry.tools[name]) return this._registry.tools[name].help;
+      if (this._registry.languages[name]) return 'Language: ' + name + ' (extensions: ' + this._registry.languages[name].exts.join(', ') + ')';
+      if (this._registry.compilers[name]) return 'Compiler target: ' + name;
+      return 'Unknown extension: ' + name;
+    }
+  },
+  
   persist: {
     // Save all files to localStorage
     save: function() { AlpineFS.save(); return { ok: true }; },
@@ -21528,6 +21652,15 @@ var Shell = {
       if (['grep', 'wc', 'head', 'tail', 'sort', 'uniq', 'cat', 'awk', 'sed', 'cut', 'tr'].indexOf(name) !== -1) {
         args._pipeInput = pipeInput;
       }
+    }
+    
+    // ── Check AI-installed custom commands first ──
+    if (Shell._customCommands && Shell._customCommands[name]) {
+      try {
+        var customResult = Shell._customCommands[name](args, pipeInput || '');
+        if (customResult && customResult.__async) return customResult;
+        return customResult !== undefined ? String(customResult) : '';
+      } catch(e) { return name + ': ' + e.message; }
     }
     
     var handlers = {

@@ -9571,6 +9571,7 @@ GoInterp.prototype.installStd = function(){
     this.modules.set(name, mod);
     const short = name.split('/').pop();
     if(short && short !== name && !this.modules.has(short)) this.modules.set(short, mod);
+    GO_STDLIB_PATHS.add(name);
   };
   const mkMod = (name) => {
     const m = new GModule(name);
@@ -10469,8 +10470,374 @@ GoInterp.prototype.installBuiltins = function(){
 
 /* ---------------- 导出 ---------------- */
 GoInterp.prototype.runTopPatched = null;
+/* ---------------- go build 工作区层 (go.mod/多文件同包/局部包导入/init 链/编译期检查) ---------------- */
+const GO_STDLIB_PATHS = new Set();
+const goBuildParse = globalThis.__goParseRaw || globalThis.__goParse;
+function goBuildWalk(node, cb, depth){
+  if(node == null || depth > 60) return;
+  if(Array.isArray(node)){ for(const x of node) goBuildWalk(x, cb, depth + 1); return; }
+  if(typeof node !== 'object') return;
+  cb(node);
+  for(const k of Object.keys(node)){
+    if(k === 't') continue;
+    if(k === 'name' && (node.t === 'ident' || node.t === 'sel')) continue;
+    const v = node[k];
+    if(v && typeof v === 'object') goBuildWalk(v, cb, depth + 1);
+  }
+}
+class GoBuild {
+  constructor(o){
+    this.files = {};
+    for(const [p, s] of Object.entries(o.files || {})) this.files[p] = String(s);
+    this.entry = o.entry || null;
+    this.errors = [];
+    this.modulePath = '';
+    this.pkgs = new Map();       // dir → {dir, name, files: [{path, prog, usedAliases:Map}], decls:Set, inits:[], hasMain}
+    this.pkgOrder = [];
+    this.checked = false;
+  }
+  err(path, line, msg){ this.errors.push(path + ':' + line + ': ' + msg); }
+  headErr(head, msg){ this.errors.push('# ' + head + '\n' + msg); }
+  buildGoMod(){
+    const src = this.files['go.mod'];
+    if(src === undefined){ this.modulePath = ''; return; }
+    const m = /(?:^|\n)\s*module\s+([^\s\n]+)/.exec(src);
+    this.modulePath = m ? m[1] : '';
+  }
+  parseAll(){
+    this.buildGoMod();
+    for(const [path, src] of Object.entries(this.files)){
+      if(!path.endsWith('.go') || path.includes('/_')) continue;
+      let prog;
+      try { prog = goBuildParse(src); }
+      catch(e){
+        const line = e && e.line || 1;
+        this.err(path, line, e && e.msg || e.message || String(e));
+        continue;
+      }
+      const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.';
+      let pkg = this.pkgs.get(dir);
+      if(!pkg){ pkg = {dir, name: prog.pkg, files: [], decls: new Map(), inits: [], hasMain: false, importedBy: new Set()}; this.pkgs.set(dir, pkg); }
+      else if(pkg.name !== prog.pkg) this.err(path, 1, 'found packages ' + pkg.name + ' and ' + prog.pkg + ' in ' + dir);
+      pkg.files.push({path, prog, usedAliases: new Set(), importLines: new Map()});
+    }
+    // 顶层声明表 (跨文件合并; 重复声明检测)
+    for(const pkg of this.pkgs.values()){
+      pkg.files.sort((a, b) => a.path.localeCompare(b.path));
+      for(const f of pkg.files){
+        for(const d of f.prog.decls){
+          if(d.t === 'func' && !d.recv){
+            if(d.name === 'main') pkg.hasMain = true;
+            if(d.name === 'init') pkg.inits.push(f.path + '::' + d.name);
+            if(d.name !== 'init' && pkg.decls.has(d.name)) this.err(f.path, d.line || 1, d.name + ' redeclared in this block');
+            else pkg.decls.set(d.name, f.path);
+          } else if(d.t === 'func' && d.recv){
+            // 方法: 按类型名收集 (不参与顶层名冲突)
+          } else if(d.t === 'typedecl'){
+            for(const spec of d.specs || []){
+              if(spec.name === undefined) continue;
+              if(pkg.decls.has(spec.name)) this.err(f.path, d.line || 1, spec.name + ' redeclared in this block');
+              else pkg.decls.set(spec.name, f.path);
+            }
+          } else if(d.t === 'var' || d.t === 'const'){
+            for(const spec of d.specs || []){
+              for(const n of spec.names || []){
+                if(pkg.decls.has(n)) this.err(f.path, d.line || 1, n + ' redeclared in this block');
+                else pkg.decls.set(n, f.path);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  resolveImport(fromDir, path, fileRef){
+    if(GO_STDLIB_PATHS.has(path)) return {stdlib: true};
+    let rest = null;
+    if(this.modulePath && path.startsWith(this.modulePath + '/')) rest = path.slice(this.modulePath.length + 1);
+    else if(path.startsWith('./') || path.startsWith('../')) rest = path.replace(/^(\.\/)+/, '');
+    else if(this.pkgs.has(path)) rest = path;
+    else if(!path.includes('.') && this.pkgs.has(path)) rest = path;
+    if(rest !== null && this.pkgs.has(rest)) return {dir: rest};
+    return null;
+  }
+  checkImportsAndSymbols(){
+    for(const pkg of this.pkgs.values()){
+      for(const f of pkg.files){
+        const importMap = new Map();   // alias → {path, resolved, line}
+        for(const d of f.prog.decls){
+          if(d.t !== 'import') continue;
+          for(const spec of d.specs){
+            if(spec.path === 'C'){ importMap.set(spec.alias, {path: spec.path, cgo: true, line: d.line || 1}); continue; }
+            const res = this.resolveImport(pkg.dir, spec.path, f);
+            if(!res){
+              this.err(f.path, d.line || 1, 'no required module provides package ' + spec.path + '; to add it:\n\tgo get ' + spec.path);
+              continue;
+            }
+            importMap.set(spec.alias, {path: spec.path, resolved: res, line: d.line || 1});
+          }
+        }
+        // 符号检查: sel 链 (alias.member)
+        goBuildWalk(f.prog.decls, (node) => {
+          if(node.t !== 'sel' || !node.x || node.x.t !== 'ident') return;
+          const imp = importMap.get(node.x.name);
+          if(!imp) return;
+          f.usedAliases.add(node.x.name);
+          if(imp.cgo || imp.resolved.stdlib) return;
+          const target = this.pkgs.get(imp.resolved.dir);
+          if(!target) return;
+          const member = node.name;
+          const exists = target.decls.has(member) || this.methodsHas(target, member);
+          if(!exists){
+            this.err(f.path, node.line || imp.line, 'undefined: ' + node.x.name + '.' + member);
+          } else if(/^[a-z]/.test(member)){
+            this.err(f.path, node.line || imp.line, node.x.name + '.' + member + ' undefined (cannot refer to unexported name ' + node.x.name + '.' + member + ')');
+          }
+        }, 0);
+        // imported and not used
+        for(const [alias, imp] of importMap){
+          if(alias === '_') continue;
+          if(!f.usedAliases.has(alias)) this.err(f.path, imp.line, JSON.stringify(imp.path) + ' imported and not used');
+        }
+      }
+    }
+    // 导入环检测 (DFS)
+    const state = new Map();
+    const stack = [];
+    const dfs = (dir) => {
+      state.set(dir, 1);
+      stack.push(dir);
+      const pkg = this.pkgs.get(dir);
+      let cyc = null;
+      for(const f of pkg.files){
+        for(const d of f.prog.decls){
+          if(d.t !== 'import') continue;
+          for(const spec of d.specs){
+            if(spec.path === 'C') continue;
+            const res = this.resolveImport(pkg.dir, spec.path, f);
+            if(!res || res.stdlib || res.dir === dir) continue;
+            const st = state.get(res.dir) || 0;
+            if(st === 1){
+              const at = stack.indexOf(res.dir);
+              cyc = stack.slice(at).concat([res.dir]).join(' -> ');
+            } else if(st === 0){
+              cyc = cyc || dfs(res.dir);
+            }
+            if(cyc) return cyc;
+          }
+        }
+      }
+      stack.pop();
+      state.set(dir, 2);
+      return cyc;
+    };
+    for(const dir of this.pkgs.keys()){
+      if((state.get(dir) || 0) === 0){
+        const cyc = dfs(dir);
+        if(cyc){ this.errors.push('import cycle not allowed\n\t' + cyc); break; }
+      }
+    }
+    // 拓扑序 (依赖先行)
+    const visited = new Set();
+    const order = [];
+    const visit = (dir) => {
+      if(visited.has(dir)) return;
+      visited.add(dir);
+      const pkg = this.pkgs.get(dir);
+      for(const f of pkg.files){
+        for(const d of f.prog.decls){
+          if(d.t !== 'import') continue;
+          for(const spec of d.specs){
+            if(spec.path === 'C') continue;
+            const res = this.resolveImport(pkg.dir, spec.path, f);
+            if(res && !res.stdlib && res.dir !== dir) visit(res.dir);
+          }
+        }
+      }
+      order.push(dir);
+    };
+    // entry 目录优先 (main 最后)
+    const entryDir = this.entryDir();
+    for(const dir of this.pkgs.keys()) if(dir !== entryDir) visit(dir);
+    if(entryDir !== null){ visit(entryDir); }
+    this.pkgOrder = order;
+    // entry 包必须有 func main
+    if(entryDir !== null){
+      const pkg = this.pkgs.get(entryDir);
+      if(pkg && !pkg.hasMain && !this.errors.length){
+        this.headErr(entryDir === '.' ? 'command-line-arguments' : entryDir, (pkg.files[0] ? pkg.files[0].path : 'main.go') + ': undefined: main\n');
+      }
+    }
+    this.checked = true;
+  }
+  methodsHas(pkg, name){
+    // 目标包里任意文件的方法名集合
+    for(const f of pkg.files){
+      for(const d of f.prog.decls){
+        if(d.t === 'func' && d.recv && d.name === name) return true;
+      }
+    }
+    return false;
+  }
+  entryDir(){
+    if(this.entryDirCache !== undefined) return this.entryDirCache;
+    let ed = null;
+    if(this.entry && this.files[this.entry] !== undefined){
+      ed = this.entry.includes('/') ? this.entry.slice(0, this.entry.lastIndexOf('/')) : '.';
+    } else {
+      for(const [dir, pkg] of this.pkgs){ if(pkg.name === 'main'){ ed = dir; break; } }
+      if(ed === null && this.pkgs.has('.')) ed = '.';
+    }
+    this.entryDirCache = ed;
+    return ed;
+  }
+  compile(){
+    if(!this.checked){
+      this.parseAll();
+      this.checkImportsAndSymbols();
+    }
+    return {ok: this.errors.length === 0, errors: this.errors.join('\n') + (this.errors.length ? '\n' : ''), pkgOrder: this.pkgOrder.slice()};
+  }
+  async runInto(iv, entryOverride){
+    // 依赖序求值各包; 返回 entry 包环境; init 链在最后统一按拓扑序执行
+    const envs = new Map();
+    const allInits = [];
+    for(const dir of this.pkgOrder){
+      const pkg = this.pkgs.get(dir);
+      const env = new GEnv(iv.globals);   // universe scope: make/append/len 等内建可见
+      const funcs = new Map();
+      // 两遍式: pass1 声明 func/type (Go 顶层顺序无关), pass2 求值 var/const
+      for(const f of pkg.files){
+        for(const d of f.prog.decls){
+          if(d.t === 'import') continue;
+          if(d.t === 'func' && !d.recv){
+            const fv = new GFuncVal({name: d.name, params: d.params, results: d.results, body: d.body, env, iv});
+            funcs.set(dir === this.entryDir() ? d.name : dir + '::' + d.name, fv);
+            env.declare(d.name, fv);
+          } else if(d.t === 'func' && d.recv){
+            const clean = d.recv.type.replace(/^\*/, '');
+            if(!iv.methods.has(clean)) iv.methods.set(clean, new Map());
+            iv.methods.get(clean).set(d.name, new GFuncVal({
+              name: d.recv.name, params: d.params, results: d.results, body: d.body, env, iv,
+              recvName: d.recv.name, recvPtr: d.recv.type.startsWith('*'),
+            }));
+          } else if(d.t === 'typedecl'){
+            for(const spec of d.specs){
+              iv.types.set(spec.name, spec.type);
+              const base = dir === '.' ? '' : dir.split('/').pop();
+              if(base && !iv.types.has(base + '.' + spec.name)) iv.types.set(base + '.' + spec.name, spec.type);
+            }
+          }
+        }
+      }
+      // var/const 依赖序初始化 (Go 依赖图; 无值声明先行; 环 → initialization cycle)
+      const pending = [];
+      for(const f of pkg.files){
+        for(const d of f.prog.decls){
+          if(d.t !== 'var' && d.t !== 'const') continue;
+          for(const spec of d.specs){
+            if(spec.values.length) pending.push({file: f.path, line: d.line || 1, spec});
+            else for(const n of spec.names) env.declare(n, iv.zeroValue(spec.type));
+          }
+        }
+      }
+      let guard = pending.length + 3;
+      while(pending.length && guard-- > 0){
+        let progressed = false;
+        for(let i = 0; i < pending.length; i++){
+          const it = pending[i];
+          let vals = null, deferred = false;
+          try {
+            vals = [];
+            for(const v of it.spec.values) vals.push(await iv.eval(v, env));
+          } catch(e){
+            if(e && e.__gnameerr) deferred = true;   // 传递依赖 (经函数体) — 下一轮重试
+            else throw e;
+          }
+          if(deferred) continue;
+          for(let k = 0; k < it.spec.names.length; k++) env.declare(it.spec.names[k], vals[k % vals.length]);
+          pending.splice(i, 1); i--;
+          progressed = true;
+        }
+        if(!progressed){
+          for(const it of pending) this.err(it.file, it.line, 'initialization cycle for ' + it.spec.names.join(', '));
+          for(const it of pending) for(const n of it.spec.names) env.declare(n, iv.zeroValue(it.spec.type));
+          pending.length = 0;
+        }
+      }
+      envs.set(dir, {env, funcs});
+      // 包命名空间注册: 全路径 + 基名 (+ entry 别名兜底)
+      const mod = new GModule(dir);
+      for(const [n] of pkg.decls){ const c = env.cell(n); if(c) mod.ns.set(n, c.v); }
+      iv.modules.set(dir, mod);
+      const base = dir === '.' ? (pkg.name === 'main' ? dir : pkg.name) : dir.split('/').pop();
+      if(base && base !== dir && !iv.modules.has(base)) iv.modules.set(base, mod);
+      // import alias 注册 (u "demo/tools" → u 可用)
+      for(const f of pkg.files){
+        for(const d of f.prog.decls){
+          if(d.t !== 'import') continue;
+          for(const spec of d.specs){
+            if(spec.alias && spec.alias !== '_' && spec.alias !== '.'){
+              const res = this.resolveImport(dir, spec.path, f);
+              if(res && !res.stdlib){
+                const amod = iv.modules.get(res.dir) || iv.modules.get(res.dir.split('/').pop());
+                if(amod) iv.modules.set(spec.alias, amod);
+              }
+            }
+          }
+        }
+      }
+      // init 收集 (file order = 已排序)
+      for(const initKey of pkg.inits){
+        const [filePath] = initKey.split('::');
+        const f = pkg.files.find(x => x.path === filePath);
+        if(!f) continue;
+        for(const d of f.prog.decls){
+          if(d.t === 'func' && !d.recv && d.name === 'init') allInits.push({dir, fn: new GFuncVal({name: 'init', params: d.params, results: d.results, body: d.body, env, iv})});
+        }
+      }
+    }
+    // init 链: 拓扑序 = pkgOrder 已依赖先行, 包内按文件序
+    for(const {fn} of allInits) await iv.callFunc(fn, []);
+    const ed = entryOverride !== undefined ? entryOverride : this.entryDir();
+    return envs.get(ed) || null;
+  }
+}
+
+function fsReadGo(path, art){ return String(art.build.files[path]); }
 globalThis.Go3 = {
   version: '1.23-samjs',
+  /* go build 语义: go.mod + 多文件同包 + 局部包导入 + init 链 + 编译期检查 */
+  async build(o){
+    try {
+      if(GO_STDLIB_PATHS.size === 0){ const probe = new GoInterp({}); probe.installStd(); }
+      const b = new GoBuild(o || {});
+      const r = b.compile();
+      return {ok: r.ok, errors: r.errors, artifact: r.ok ? {__gobuild: true, build: b} : null, pkgOrder: r.pkgOrder};
+    } catch(e){ return {ok: false, errors: '# build\ninternal error: ' + (e && e.message || e) + '\n', artifact: null}; }
+  },
+  async runBuilt(art, o){
+    o = o || {};
+    if(!art || !art.__gobuild) return {ok: false, code: 1, error: 'go: 无有效构建产物, 请先 Go3.build\n'};
+    const interp = new GoInterp(o);
+    interp.installStd();
+    interp.installBuiltins();
+    const entry = await art.build.runInto(interp);
+    if(!entry) return {ok: false, code: 1, error: '# command-line-arguments\nno main packages for build\n'};
+    entry.env.parent = interp.globals;   // 内建环境 (println/len/append 等) 作为父链
+    interp.globals = entry.env;
+    const pkg = art.build.pkgs.get(art.build.entryDir());
+    const concat = pkg.files.map((f, i) => {
+      const src = String(art.build.files[f.path]);
+      return i === 0 ? src : src.replace(/^([ \t]*package\s+\w+)/m, '// $1');
+    }).join('\n\n');
+    return await interp.runTop(concat);
+  },
+  async buildRun(o){
+    const b = await this.build(o);
+    if(!b.ok) return {ok: false, code: 1, error: b.errors};
+    return await this.runBuilt(b.artifact, o);
+  },
   async run(o){
     const interp = new GoInterp(o);
     interp.installStd();
@@ -10480,6 +10847,7 @@ globalThis.Go3 = {
     return r;
   },
   supported(){ return true; },
+  __GoBuild: GoBuild,
 };
 })();
 

@@ -20859,12 +20859,18 @@ window.addEventListener('message', function(ev) {
         // Pass named args as individual params by matching common signatures
         var a = argList[0];
         // Most SamAPI methods take (path), (path, content), (source), (source, target), (command), etc.
-        if ('path' in a && 'content' in a) result = fn.call(obj, a.path, a.content);
-        else if ('path' in a) result = fn.call(obj, a.path);
+        // Order matters: check multi-field patterns before single-field
+        // 'code' is treated as alias for 'source' (apishare agent uses both)
+        var srcVal = a.source !== undefined ? a.source : a.code;
+        if ('language' in a && srcVal !== undefined) result = fn.call(obj, a.language, srcVal);
+        else if ('path' in a && 'content' in a) result = fn.call(obj, a.path, a.content);
         else if ('source' in a && 'target' in a) result = fn.call(obj, a.source, a.target);
+        else if ('source' in a && 'goos' in a) result = fn.call(obj, a.source, a.goos, a.goarch);
+        else if ('path' in a) result = fn.call(obj, a.path);
         else if ('source' in a) result = fn.call(obj, a.source);
+        else if ('code' in a && 'goos' in a) result = fn.call(obj, a.code, a.goos, a.goarch);
+        else if ('code' in a) result = fn.call(obj, a.code);
         else if ('command' in a) result = fn.call(obj, a.command);
-        else if ('language' in a && 'source' in a) result = fn.call(obj, a.language, a.source);
         else result = fn.call(obj, a);
       } else {
         result = fn.apply(obj, argList);
@@ -21247,8 +21253,23 @@ var Shell = {
     var handlers = {
       help: function() { return 'Commands: ls cd cat pwd echo mkdir rm touch go python3 gcc g++ make git curl wget ping ps apk vbrowser ping find grep wc head tail sort uniq cut tr tee cp mv uname free df strace gdb which chmod history clear\n\nGit: init add commit log status diff show checkout branch merge stash reset revert tag blame cherry-pick rebase rm mv remote clone clean shortlog describe reflog fetch pull push cat-file ls-files rev-parse config bisect'; },
       ls: function() {
-        var dir = args[0] ? AlpineFS.resolve(args[0]) : AlpineFS.cwd;
+        // Skip flags (-l, -a, -la, etc.) and find the directory argument
+        var dir = null;
+        for (var li = 0; li < args.length; li++) {
+          if (args[li].charAt(0) !== '-') { dir = AlpineFS.resolve(args[li]); break; }
+        }
+        if (!dir) dir = AlpineFS.cwd;
         var items = AlpineFS.list(dir);
+        var showLong = args.some(function(a) { return a.indexOf('l') >= 0 && a.charAt(0) === '-'; });
+        if (showLong) {
+          return items.map(function(p) {
+            var n = p.split('/').pop();
+            var isDir = AlpineFS.isDir(p);
+            var f = isDir ? null : AlpineFS.read(p);
+            var sz = f ? (typeof f === 'string' ? f.length : (f.content || '').length) : 0;
+            return (isDir ? 'd' : '-') + 'rw-r--r--  1 user user ' + String(sz).padStart(8, ' ') + ' Jan  1 00:00 ' + n;
+          }).join('\n') || '(empty)';
+        }
         return items.map(function(p) { var n = p.split('/').pop(); return AlpineFS.isDir(p) ? n + '/' : n; }).join('  ') || '(empty)';
       },
       cd: function() { var p = args[0] ? AlpineFS.resolve(args[0]) : '/workspace'; if (AlpineFS.isDir(p)) { AlpineFS.cwd = p; return ''; } return 'cd: ' + args[0] + ': No such directory'; },

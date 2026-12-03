@@ -20747,8 +20747,69 @@ var SamAPI = {
 };
 
 // ── PostMessage bridge for external agents ──
-// Agents can communicate with SamWebOS via postMessage API
+// Signal readiness to parent (apishare agent integration)
 window.addEventListener('message', function(ev) {
+  if (ev.data && ev.data.type === 'samwebos_ping') {
+    ev.source.postMessage({ type: 'samwebos_ready', _source: 'samwebos_reply', _id: ev.data._id, result: { ok: true } }, '*');
+    return;
+  }
+  if (ev.data && ev.data.type === 'samwebos_call') {
+    // Adapt to samapi protocol
+    var msg = { type: 'samapi', id: ev.data._id, method: ev.data.method, args: ev.data.args };
+    // Re-dispatch through the samapi handler below
+    var id = msg.id;
+    var method = msg.method;
+    var args = msg.args || {};
+    // Convert args object to array for fn.apply
+    var argList = [];
+    if (args && typeof args === 'object') {
+      // If args is an object with named keys, pass as single argument
+      // SamAPI methods accept either positional args or single object
+      argList = [args];
+    }
+    var parts = method.split('.');
+    var obj = SamAPI;
+    for (var i = 0; i < parts.length - 1; i++) {
+      obj = obj[parts[i]];
+      if (!obj) break;
+    }
+    if (!obj || typeof obj[parts[parts.length - 1]] !== 'function') {
+      ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, error: 'Method not found: ' + method }, '*');
+      return;
+    }
+    var fn = obj[parts[parts.length - 1]];
+    try {
+      // Try calling with the args object spread, or as single arg
+      var result;
+      if (argList.length > 0 && typeof argList[0] === 'object' && !Array.isArray(argList[0])) {
+        // Pass named args as individual params by matching common signatures
+        var a = argList[0];
+        // Most SamAPI methods take (path), (path, content), (source), (source, target), (command), etc.
+        if ('path' in a && 'content' in a) result = fn.call(obj, a.path, a.content);
+        else if ('path' in a) result = fn.call(obj, a.path);
+        else if ('source' in a && 'target' in a) result = fn.call(obj, a.source, a.target);
+        else if ('source' in a) result = fn.call(obj, a.source);
+        else if ('command' in a) result = fn.call(obj, a.command);
+        else if ('language' in a && 'source' in a) result = fn.call(obj, a.language, a.source);
+        else result = fn.call(obj, a);
+      } else {
+        result = fn.apply(obj, argList);
+      }
+      if (result && typeof result.then === 'function') {
+        result.then(function(r) {
+          ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, result: r }, '*');
+        }).catch(function(e) {
+          ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, error: e.message }, '*');
+        });
+      } else {
+        ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, result: result }, '*');
+      }
+    } catch(e) {
+      ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, error: e.message }, '*');
+    }
+    return;
+  }
+  // Original samapi protocol (backward compat)
   var msg = ev.data;
   if (!msg || !msg.type || msg.type !== 'samapi') return;
   var id = msg.id;

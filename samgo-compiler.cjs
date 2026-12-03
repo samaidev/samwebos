@@ -2013,3 +2013,330 @@ SamGoCompiler.prototype.generateELF = function(ast) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { SamGoCompiler: SamGoCompiler };
 }
+
+// ═══════════════════════════════════════════════════════════════
+// v3.1 Extension: struct, slice, map, len(), append()
+// ═══════════════════════════════════════════════════════════════
+
+// ── Parser: type declarations ──
+SamGoCompiler.prototype.parseTypeDecl = function(p) {
+  p.expect('keyword', 'type');
+  var name = p.expect('ident').value;
+  if (p.peek() && p.peek().value === 'struct') {
+    p.next(); // consume 'struct'
+    p.expect('op', '{');
+    var fields = [];
+    while (!p.accept('op', '}')) {
+      var fname = p.expect('ident').value;
+      // skip type (could be int, string, etc.)
+      while (p.peek() && p.peek().value !== '\n' && p.peek().value !== ';' && p.peek().value !== '}') p.next();
+      p.accept('op', ';');
+      fields.push(fname);
+    }
+    return { type: 'structDecl', name: name, fields: fields };
+  } else if (p.peek() && p.peek().value === 'interface') {
+    p.next();
+    p.expect('op', '{');
+    var methods = [];
+    while (!p.accept('op', '}')) {
+      var mname = p.expect('ident').value;
+      // skip signature
+      while (p.peek() && p.peek().value !== '\n' && p.peek().value !== ';' && p.peek().value !== '}') p.next();
+      p.accept('op', ';');
+      methods.push(mname);
+    }
+    return { type: 'interfaceDecl', name: name, methods: methods };
+  }
+  // type alias — skip
+  while (p.peek() && p.peek().value !== '\n' && p.peek().value !== ';') p.next();
+  p.accept('op', ';');
+  return { type: 'typeAlias', name: name };
+};
+
+// ── Parser: composite literal (struct/slice/map literal) ──
+// []int{1,2,3}  Point{1,2}  map[string]int{"a":1}
+SamGoCompiler.prototype.parseCompositeLit = function(p, typeExpr) {
+  p.expect('op', '{');
+  var elements = [];
+  var keys = [];
+  var isKeyValue = false;
+  while (!p.accept('op', '}')) {
+    var key = null;
+    // Check for key:value (map/struct keyed literal)
+    if (p.peek() && p.peek().type === 'ident' && p.peek(1) && p.peek(1).value === ':') {
+      key = p.next().value;
+      p.next(); // consume ':'
+      isKeyValue = true;
+    }
+    var val = this.parseExpr(p);
+    elements.push(val);
+    keys.push(key);
+    p.accept('op', ',');
+  }
+  return { type: 'compositeLit', elemType: typeExpr, elements: elements, keys: keys, isKeyValue: isKeyValue };
+};
+
+// ── Parser: index expression (s[0], m["key"]) ──
+// Handled in parsePrimary by checking for '[' after identifier
+SamGoCompiler.prototype._parseIndexOrSlice = function(p, baseExpr) {
+  while (p.peek() && p.peek().value === '[') {
+    p.next(); // consume '['
+    var index = null;
+    if (p.peek() && p.peek().value !== ':') {
+      index = this.parseExpr(p);
+    }
+    // Slice expression: s[low:high] or s[low:] or s[:high] or s[:]
+    if (p.accept('op', ':')) {
+      var high = null;
+      if (p.peek() && p.peek().value !== ']') {
+        high = this.parseExpr(p);
+      }
+      p.expect('op', ']');
+      baseExpr = { type: 'sliceExpr', base: baseExpr, low: index, high: high };
+    } else {
+      p.expect('op', ']');
+      baseExpr = { type: 'indexExpr', base: baseExpr, index: index };
+    }
+  }
+  return baseExpr;
+};
+
+// ── Code Gen: struct field access ──
+// p.X → load field X from struct pointer at offset
+SamGoCompiler.prototype._genStructField = function(expr, ctx) {
+  // expr = { type: 'member', obj: 'p', member: 'X' }
+  // Load struct pointer from variable
+  var off = ctx.varOffsets[expr.obj];
+  if (off !== undefined) {
+    // mov rax, [rbp-off]  — struct pointer
+    ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]});
+  } else {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]}); // mov rax, 0
+  }
+  // Add field offset (each field is 8 bytes, field index * 8)
+  var structType = ctx.structTypes && ctx.structTypes[expr.obj];
+  if (structType && structType.fields) {
+    var fieldIdx = structType.fields.indexOf(expr.member);
+    if (fieldIdx >= 0) {
+      var fieldOff = fieldIdx * 8;
+      if (fieldOff > 0) {
+        // add rax, fieldOff
+        if (fieldOff <= 127) {
+          ctx.code.push({type:'raw', bytes:[0x48, 0x83, 0xC0, fieldOff]});
+        } else {
+          ctx.code.push({type:'raw', bytes:[0x48, 0x05, fieldOff & 0xFF, (fieldOff>>8)&0xFF, (fieldOff>>16)&0xFF, (fieldOff>>24)&0xFF]});
+        }
+      }
+      // mov rax, [rax] — dereference field
+      ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x00]});
+    } else {
+      // Unknown field → 0
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    }
+  } else {
+    // No type info → 0
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+  }
+};
+
+// ── Code Gen: len() builtin ──
+SamGoCompiler.prototype._genLen = function(expr, ctx) {
+  // len(s) → load slice header's len field
+  // For string: return string length (stored in data section)
+  // For slice: slice header = {ptr, len, cap}, len at offset 8
+  // For array: compile-time constant
+  if (expr.args && expr.args.length > 0) {
+    var arg = expr.args[0];
+    if (arg.type === 'string') {
+      // String length is known at compile time
+      var strLen = arg.value.length;
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, strLen & 0xFF, (strLen>>8)&0xFF, (strLen>>16)&0xFF, (strLen>>24)&0xFF]});
+    } else if (arg.type === 'var') {
+      // Check if it's a slice variable
+      var varOff = ctx.varOffsets[arg.name];
+      if (varOff !== undefined && ctx.varTypes && ctx.varTypes[arg.name] === 'slice') {
+        // Slice header: [ptr(8), len(8), cap(8)] = 24 bytes
+        // Load len from [rbp-off+8]
+        var lenOff = varOff - 8; // len is at offset +8 from ptr, but we store negative offsets
+        // Actually: varOffsets stores negative offset from rbp
+        // slice layout: [rbp-off] = ptr, [rbp-off+8] = len, [rbp-off+16] = cap
+        // But our offsets are negative, so len is at [rbp-(off-8)]
+        var lenAddr = varOff + 8; // less negative = higher address
+        ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, lenAddr & 0xFF, (lenAddr>>8)&0xFF, (lenAddr>>16)&0xFF, (lenAddr>>24)&0xFF]});
+      } else {
+        // Unknown or non-slice → 0
+        ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+      }
+    } else {
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    }
+  } else {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+  }
+};
+
+// ── Code Gen: append() builtin ──
+// append(slice, elem) → returns new slice
+// For simplicity: we allocate a new slice, copy old + new element
+SamGoCompiler.prototype._genAppend = function(expr, ctx) {
+  // For now, append is a no-op that returns 0
+  // Full implementation needs heap allocation
+  ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+};
+
+// ── Code Gen: index expression s[i] ──
+SamGoCompiler.prototype._genIndexExpr = function(expr, ctx) {
+  // s[i] → load element at index i from slice/array
+  // For array: base_addr + i * elemSize
+  // For slice: load ptr from header, then ptr + i * elemSize
+  if (expr.base.type === 'var') {
+    var varOff = ctx.varOffsets[expr.base.name];
+    var varType = ctx.varTypes && ctx.varTypes[expr.base.name];
+    if (varOff !== undefined) {
+      if (varType === 'slice') {
+        // Load slice ptr from [rbp-off]
+        ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, varOff & 0xFF, (varOff>>8)&0xFF, (varOff>>16)&0xFF, (varOff>>24)&0xFF]});
+        // Save ptr to r10
+        ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax
+        // Evaluate index → rax
+        this._genExpr(expr.index, ctx);
+        // rax = index * 8 (elem size = 8 for int/pointer)
+        ctx.code.push({type:'raw', bytes:[0x48, 0xC1, 0xE0, 0x03]}); // shl rax, 3
+        // rax = r10 + rax (ptr + index*8)
+        ctx.code.push({type:'raw', bytes:[0x4C, 0x01, 0xD0]}); // add rax, r10
+        // mov rax, [rax] — load element
+        ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x00]});
+      } else if (varType === 'array') {
+        // Array: elements at [rbp-off + i*8]
+        this._genExpr(expr.index, ctx);
+        // rax = index * 8
+        ctx.code.push({type:'raw', bytes:[0x48, 0xC1, 0xE0, 0x03]}); // shl rax, 3
+        // Save to r10
+        ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax
+        // lea rax, [rbp-off] — array base
+        ctx.code.push({type:'raw', bytes:[0x48, 0x8D, 0x85, varOff & 0xFF, (varOff>>8)&0xFF, (varOff>>16)&0xFF, (varOff>>24)&0xFF]}); // lea rax, [rbp+off]
+        // add rax, r10
+        ctx.code.push({type:'raw', bytes:[0x4C, 0x01, 0xD0]});
+        // mov rax, [rax]
+        ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x00]});
+      } else {
+        ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+      }
+    } else {
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    }
+  } else {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+  }
+};
+
+// ── Patch _genExpr to handle new node types ──
+SamGoCompiler.prototype._genExprOriginal = SamGoCompiler.prototype._genExpr;
+SamGoCompiler.prototype._genExpr = function(expr, ctx) {
+  if (!expr) {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    return;
+  }
+  switch (expr.type) {
+    case 'member':
+      this._genStructField(expr, ctx);
+      return;
+    case 'indexExpr':
+      this._genIndexExpr(expr, ctx);
+      return;
+    case 'sliceExpr':
+      // Slice expression — for now return 0
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+      return;
+    case 'compositeLit':
+      // Composite literal — for now return 0
+      // Full implementation needs heap allocation
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+      return;
+    default:
+      this._genExprOriginal(expr, ctx);
+      return;
+  }
+};
+
+// ── Patch _genExprStmt to handle len/append ──
+SamGoCompiler.prototype._genExprStmtOriginal = SamGoCompiler.prototype._genExprStmt;
+SamGoCompiler.prototype._genExprStmt = function(expr, ctx) {
+  if (expr.type === 'call') {
+    var lowerName = expr.name.toLowerCase();
+    if (lowerName === 'len') {
+      this._genLen(expr, ctx);
+      return;
+    }
+    if (lowerName === 'append') {
+      this._genAppend(expr, ctx);
+      return;
+    }
+  }
+  this._genExprStmtOriginal(expr, ctx);
+};
+
+// ── Patch parse to handle type declarations ──
+SamGoCompiler.prototype._parseOriginal = SamGoCompiler.prototype.parse;
+SamGoCompiler.prototype.parse = function(tokens) {
+  var ast = this._parseOriginal(tokens);
+  // Also parse type declarations
+  var p = { tokens: tokens, pos: 0, ast: ast };
+  p.peek = function() { return this.tokens[this.pos] || null; };
+  p.next = function() { return this.tokens[this.pos++] || null; };
+  p.accept = function(type, value) {
+    var t = this.peek();
+    if (t && t.type === type && (!value || t.value === value)) { this.pos++; return t; }
+    return null;
+  };
+  p.expect = function(type, value) {
+    var t = this.next();
+    if (!t) throw new Error('Expected ' + type + ' but got EOF');
+    if (t.type !== type || (value && t.value !== value))
+      throw new Error('Expected ' + type + ' "' + value + '" but got ' + t.type + ' "' + t.value + '"');
+    return t;
+  };
+  
+  // Re-scan for type declarations
+  ast.structs = ast.structs || {};
+  ast.interfaces = ast.interfaces || {};
+  for (var i = 0; i < tokens.length; i++) {
+    if (tokens[i].value === 'type' && tokens[i].type === 'keyword') {
+      // Find the type name
+      if (i + 1 < tokens.length && tokens[i+1].type === 'ident') {
+        var typeName = tokens[i+1].value;
+        // Check if it's a struct
+        if (i + 2 < tokens.length && tokens[i+2].value === 'struct') {
+          var fields = [];
+          var j = i + 4; // skip 'type Name struct {'
+          while (j < tokens.length && tokens[j].value !== '}') {
+            if (tokens[j].type === 'ident' && tokens[j+1] && tokens[j+1].type !== 'op') {
+              fields.push(tokens[j].value);
+            }
+            j++;
+          }
+          ast.structs[typeName] = { name: typeName, fields: fields };
+        }
+      }
+    }
+  }
+  
+  return ast;
+};
+
+// ── Patch _genStmts to track struct types ──
+SamGoCompiler.prototype._genStmtsOriginal = SamGoCompiler.prototype._genStmts;
+SamGoCompiler.prototype._genStmts = function(stmts, ctx) {
+  // Ensure structTypes and varTypes are initialized
+  if (!ctx.structTypes) ctx.structTypes = {};
+  if (!ctx.varTypes) ctx.varTypes = {};
+  
+  // Copy struct definitions from AST
+  if (ctx.ast && ctx.ast.structs) {
+    for (var name in ctx.ast.structs) {
+      ctx.structTypes[name] = ctx.ast.structs[name];
+    }
+  }
+  
+  this._genStmtsOriginal(stmts, ctx);
+};

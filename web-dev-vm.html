@@ -20843,13 +20843,30 @@ window.addEventListener('message', function(ev) {
       } else {
         result = fn.apply(obj, argList);
       }
-      if (result && typeof result.then === 'function') {
-        result.then(function(r) {
+      // Handle SamWebOS async objects: {__async: true, __promise: Promise}
+      if (result && result.__async && result.__promise) {
+        result.__promise.then(function(r) {
+          if (r && typeof r === 'object' && !Array.isArray(r)) {
+            r = (r.output || r.stdout || r.text || r.result || JSON.stringify(r));
+          }
           ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, result: r }, '*');
         }).catch(function(e) {
-          ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, error: e.message }, '*');
+          ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, error: e.message || String(e) }, '*');
+        });
+      } else if (result && typeof result.then === 'function') {
+        result.then(function(r) {
+          if (r && typeof r === 'object' && !Array.isArray(r)) {
+            r = (r.output || r.stdout || r.text || r.result || JSON.stringify(r));
+          }
+          ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, result: r }, '*');
+        }).catch(function(e) {
+          ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, error: e.message || String(e) }, '*');
         });
       } else {
+        // Stringify non-string results to avoid [object Object]
+        if (result && typeof result === 'object' && !Array.isArray(result)) {
+          result = (result.output || result.stdout || result.text || result.result || JSON.stringify(result));
+        }
         ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, result: result }, '*');
       }
     } catch(e) {

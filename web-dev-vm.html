@@ -20767,6 +20767,54 @@ window.addEventListener('message', function(ev) {
       // SamAPI methods accept either positional args or single object
       argList = [args];
     }
+    // 特殊方法：注入 apishare 网络代理
+    if (method === '_injectNetworkProxy') {
+      var proxyUrl = args.proxyUrl;
+      var proxyToken = args.token;
+      if (proxyUrl && typeof SamNet !== 'undefined') {
+        SamNet._apishareProxy = { url: proxyUrl, token: proxyToken };
+        // Override _fetch to use apishare proxy when available
+        SamNet._originalFetch = SamNet._fetch;
+        SamNet._fetch = function(url, options) {
+          if (this._apishareProxy) {
+            var self = this;
+            var opts = options || {};
+            var fetchOpts = {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: url,
+                mode: 'raw',
+                method: (opts.method || 'GET'),
+                headers: opts.headers || {},
+                body: opts.body || ''
+              })
+            };
+            if (this._apishareProxy.token) {
+              fetchOpts.headers['Authorization'] = 'Bearer ' + this._apishareProxy.token;
+            }
+            return fetch(this._apishareProxy.url, fetchOpts).then(function(r) {
+              return r.json();
+            }).then(function(data) {
+              return {
+                ok: data.status >= 200 && data.status < 300,
+                status: data.status,
+                text: function() { return Promise.resolve(data.body || ''); },
+                json: function() { return Promise.resolve(JSON.parse(data.body || '{}')); },
+                headers: { get: function(h) { return null; } }
+              };
+            }).catch(function(e) {
+              // Fallback to original fetch
+              return self._originalFetch(url, options);
+            });
+          }
+          return this._originalFetch(url, options);
+        };
+        ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, result: { ok: true, message: 'Network proxy injected' } }, '*');
+        return;
+      }
+    }
+
     var parts = method.split('.');
     var obj = SamAPI;
     for (var i = 0; i < parts.length - 1; i++) {

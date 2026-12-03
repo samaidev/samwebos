@@ -20441,24 +20441,33 @@ var SamAPI = {
     // Run Python code (async, returns Promise<{ok, code, error, output}>)
     runPython: function(code, stdin) {
       return SamWorker.run('python', code, stdin).then(function(r) {
-        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: '' };
+        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: r.output || r.stdout || '' };
       });
+    },
+    // Generic run — dispatches to language-specific runner
+    run: function(language, code, stdin) {
+      var lang = (language || 'go').toLowerCase();
+      if (lang === 'go' || lang === 'golang') return this.runGo(code, stdin);
+      if (lang === 'python' || lang === 'py' || lang === 'python3') return this.runPython(code, stdin);
+      if (lang === 'cpp' || lang === 'c' || lang === 'c++') return this.runCpp(code, stdin);
+      if (lang === 'rust' || lang === 'rs') return this.runRust(code, stdin);
+      return Promise.resolve({ ok: false, error: 'Unknown language: ' + lang });
     },
     // Run Go code (async)
     runGo: function(code, stdin) {
       return SamWorker.run('go', code, stdin).then(function(r) {
-        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: '' };
+        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: r.output || r.stdout || '' };
       });
     },
     // Run C/C++ code (async)
     runRust: function(code, stdin) {
       return SamWorker.run('rust', code, stdin).then(function(r) {
-        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: '' };
+        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: r.output || r.stdout || '' };
       });
     },
     runCpp: function(code, stdin) {
       return SamWorker.run('cpp', code, stdin).then(function(r) {
-        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: '' };
+        return { ok: r.ok, exitCode: r.code || 0, error: r.error || '', output: r.output || r.stdout || '' };
       });
     },
     // Compile Go to binary (async via Worker, returns Promise<{ok, size, format, path}>)
@@ -20860,8 +20869,41 @@ window.addEventListener('message', function(ev) {
       } else {
         result = fn.apply(obj, argList);
       }
+      // Handle SamWebOS async marker: {__async: true, lang: 'go', code: '...'} (no __promise)
+      // This is what Shell.exec('go run') returns — Terminal UI handles it by calling SamWorker.run
+      if (result && result.__async && result.lang && result.code && !result.__promise) {
+        if (typeof SamWorker !== 'undefined') {
+          SamWorker.run(result.lang, result.code, '').then(function(r) {
+            var out = '';
+            if (r.error) out += r.error + '\n';
+            if (r.output) out += r.output;
+            if (r.stdout) out += r.stdout;
+            if (!out) out = '[exit code ' + (r.code || 0) + ']';
+            ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, result: out }, '*');
+          }).catch(function(e) {
+            ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, error: e.message || String(e) }, '*');
+          });
+        } else {
+          ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, error: 'SamWorker not available' }, '*');
+        }
+      }
+      // Handle SamWebOS async marker: {__async: true, compileGo: true, code, goos, goarch, ...}
+      else if (result && result.__async && result.compileGo && result.code && !result.__promise) {
+        if (typeof SamWorker !== 'undefined') {
+          SamWorker.compileGo(result.code, result.goos || 'windows', result.goarch || 'amd64').then(function(r) {
+            var out = '';
+            if (r.ok) out = 'Compiled: ' + (r.size || 0) + ' bytes (' + (r.format || '') + ')';
+            else out = 'Compile error: ' + (r.error || 'unknown');
+            ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, result: out }, '*');
+          }).catch(function(e) {
+            ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, error: e.message || String(e) }, '*');
+          });
+        } else {
+          ev.source.postMessage({ type: 'samwebos_reply', _source: 'samwebos_reply', _id: id, error: 'SamWorker not available' }, '*');
+        }
+      }
       // Handle SamWebOS async objects: {__async: true, __promise: Promise}
-      if (result && result.__async && result.__promise) {
+      else if (result && result.__async && result.__promise) {
         result.__promise.then(function(r) {
           if (r && typeof r === 'object' && !Array.isArray(r)) {
             r = (r.output || r.stdout || r.text || r.result || JSON.stringify(r));
@@ -21231,16 +21273,19 @@ var Shell = {
         if (args[0] === 'version' || args[0] === 'env') return 'SamGo Compiler v2.0 (Cross-Platform)\nTargets: windows/amd64, windows/arm64, linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, js/wasm';
         if (args[0] === 'mod') return 'go: created go.mod';
         if (args[0] === 'build') {
-          var srcFile = args[1] || State.activeFile || 'main.go';
-          // Support GOOS/GOARCH env vars and -o flag
+          // Parse flags first, then find the .go source file
           var goos = State._goos || 'windows';
           var goarch = State._goarch || 'amd64';
-          var outFile = srcFile.replace(/\.go$/, '');
-          for (var bi = 0; bi < args.length; bi++) {
-            if (args[bi] === '-o' && args[bi+1]) outFile = args[bi+1].replace(/\.exe$|\.wasm$/, '');
-            if (args[bi].indexOf('GOOS=') === 0) goos = args[bi].split('=')[1];
-            if (args[bi].indexOf('GOARCH=') === 0) goarch = args[bi].split('=')[1];
+          var outFile = '';
+          var srcFile = '';
+          for (var bi = 1; bi < args.length; bi++) {
+            if (args[bi] === '-o' && args[bi+1]) { outFile = args[++bi].replace(/\.exe$|\.wasm$/, ''); }
+            else if (args[bi].indexOf('GOOS=') === 0) { goos = args[bi].split('=')[1]; }
+            else if (args[bi].indexOf('GOARCH=') === 0) { goarch = args[bi].split('=')[1]; }
+            else if (args[bi].charAt(0) !== '-') { srcFile = srcFile || args[bi]; }
           }
+          srcFile = srcFile || State.activeFile || 'main.go';
+          if (!outFile) outFile = srcFile.replace(/\.go$/, '');
           var srcPath = AlpineFS.resolve(srcFile);
           var src = AlpineFS.read(srcPath) || AlpineFS.read(srcFile) || AlpineFS.read('/workspace/' + srcFile);
           if (!src) return 'go build: no such file: ' + srcFile;

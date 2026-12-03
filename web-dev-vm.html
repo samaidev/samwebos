@@ -20326,14 +20326,28 @@ var SamAPI = {
   fs: {
     // Read file content (returns string or null)
     read: function(path) {
-      var f = AlpineFS.read(path.charAt(0) === '/' ? path : AlpineFS.resolve(path));
+      var fullPath = path.charAt(0) === '/' ? path : AlpineFS.resolve(path);
+      var f = AlpineFS.read(fullPath);
       if (!f) return null;
-      return typeof f === 'string' ? f : (f.content || '');
+      // Handle both string content and {type:'file', content:'...'} objects
+      if (typeof f === 'string') return f;
+      if (typeof f === 'object' && f.content !== undefined) {
+        return typeof f.content === 'string' ? f.content : (f.content && f.content.content || '');
+      }
+      return '';
     },
     // Write file (creates parent dirs)
     write: function(path, content) {
-      AlpineFS.write(path.charAt(0) === '/' ? path : '/workspace/' + path, { type: 'file', content: content });
-      return { ok: true, path: path, size: content.length };
+      var fullPath = path.charAt(0) === '/' ? path : '/workspace/' + path;
+      // Ensure parent directories exist
+      var parts = fullPath.split('/');
+      var cur = '';
+      for (var i = 1; i < parts.length - 1; i++) {
+        cur += '/' + parts[i];
+        if (!AlpineFS.fs[cur]) AlpineFS.mkdir(cur);
+      }
+      AlpineFS.write(fullPath, content);
+      return { ok: true, path: fullPath, size: content.length };
     },
     // Append to file
     append: function(path, content) {
@@ -21224,14 +21238,16 @@ var Shell = {
             if (args[bi].indexOf('GOOS=') === 0) goos = args[bi].split('=')[1];
             if (args[bi].indexOf('GOARCH=') === 0) goarch = args[bi].split('=')[1];
           }
-          var src = AlpineFS.read(srcFile) || AlpineFS.read('/workspace/' + srcFile);
+          var srcPath = AlpineFS.resolve(srcFile);
+          var src = AlpineFS.read(srcPath) || AlpineFS.read(srcFile) || AlpineFS.read('/workspace/' + srcFile);
           if (!src) return 'go build: no such file: ' + srcFile;
           var srcContent = typeof src === 'string' ? src : (src.content || '');
           return { __async: true, compileGo: true, code: srcContent, goos: goos, goarch: goarch, outFile: outFile, srcFile: srcFile };
         }
         if (args[0] === 'run') {
           var srcFile2 = args[1] || State.activeFile || 'main.go';
-          var src2 = AlpineFS.read(srcFile2) || AlpineFS.read('/workspace/' + srcFile2);
+          var srcPath2 = AlpineFS.resolve(srcFile2);
+          var src2 = AlpineFS.read(srcPath2) || AlpineFS.read(srcFile2) || AlpineFS.read('/workspace/' + srcFile2);
           if (!src2) return 'go run: no such file: ' + srcFile2;
           var srcContent2 = typeof src2 === 'string' ? src2 : (src2.content || '');
           return { __async: true, lang: 'go', code: srcContent2 };

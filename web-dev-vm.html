@@ -20289,6 +20289,8 @@ var AlpineFS = {
   mkdir: function(path) { this.fs[path] = { type: 'dir' }; this.save(); },
   rm: function(path) { delete this.fs[path]; var me = this; Object.keys(this.fs).forEach(function(k) { if (k.indexOf(path + '/') === 0) delete me.fs[k]; }); this.save(); },
   list: function(dir) {
+    // Normalize trailing slash
+    if (dir && dir.length > 1 && dir.charAt(dir.length - 1) === '/') dir = dir.slice(0, -1);
     var result = [];
     var me = this;
     Object.keys(this.fs).forEach(function(k) {
@@ -20305,6 +20307,7 @@ var AlpineFS = {
   exists: function(path) { return !!this.fs[path]; },
   isDir: function(path) { return this.fs[path] && this.fs[path].type === 'dir'; },
   resolve: function(name) {
+    if (!name) return this.cwd;
     if (name.charAt(0) === '/') return name;
     if (name === '.') return this.cwd;
     if (name === '..') { var p = this.cwd.split('/'); p.pop(); return p.join('/') || '/'; }

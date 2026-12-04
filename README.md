@@ -1,27 +1,148 @@
-# SamWebOS — Browser-Native Dev OS
+# SamWebOS — AI Agent Operating System
 
-> A complete development operating system in a single HTML file. Runs entirely in the browser — no server, no install, no cloud. Compile Go to native Windows/Linux/macOS binaries, run Python/Go/C++/Rust, use Git, curl, pipes, and AI-extensible commands.
+> A complete operating system with a built-in AI agent, running entirely in a single HTML file. Compile Go to native binaries, run Python/C++/Rust, use SQLite/Redis/MySQL/PostgreSQL, and let the AI agent autonomously operate the entire system — all in the browser, no server, no install.
 
 **[中文文档](README_cn.md)**
 
 ## What is SamWebOS?
 
-The browser is the only truly cross-platform runtime — it runs everywhere (Windows, macOS, Linux, iOS, Android, ChromeOS). But browsers lack server-side capabilities: no shell, no file system, no compiler, no Git.
-
-**SamWebOS fills that gap.** It turns any browser into a complete dev OS:
+SamWebOS is a browser-native operating system with an integrated AI agent. It combines a development environment (compiler, shell, file system, databases) with an autonomous AI agent that can use all OS tools directly — not through APIs, but as in-process function calls.
 
 ```
 Browser (cross-platform runtime)
-  + SamWebOS (server-side capabilities)
-  + AI Extensibility Layer (dynamic tool installation)
-  = Universal Operating System
+  + SamWebOS (OS capabilities: shell, FS, compilers, databases)
+  + Pi Agent v3 (autonomous AI agent with variable tools)
+  = AI Agent Operating System
 ```
+
+### The Key Difference
+
+Traditional AI agents operate external systems through API calls:
+
+```
+Agent → HTTP API → Remote Server → Execute → Return → Agent
+```
+
+SamWebOS eliminates that boundary. The agent calls OS tools as direct function calls within the same browser process:
+
+```
+Agent → fs_write() / db_sqlite() / run_code() → Result
+```
+
+No network round-trips. No permission negotiation. No serialization overhead. Tool calls are function calls.
 
 ## Features
 
-### Real Compilation
+### 🤖 Pi Agent v3 — Autonomous Variable-Tool Agent
 
-SamGo Compiler v3.0 — a from-scratch Go → x86-64 compiler that generates **real native binaries**, no Go toolchain needed:
+An AI agent that dynamically discovers available tools and autonomously decides which to use, with what parameters, at each step. The LLM drives the decision loop; the OS provides the tools.
+
+**17 built-in tools:**
+
+| Tool | Description |
+|---|---|
+| `shell` | Run terminal commands (ls, cat, grep, curl, git, ...) |
+| `fs_write` | Write files (auto-creates directories) |
+| `fs_read` | Read file content |
+| `fs_list` | List directory contents |
+| `fs_delete` | Delete files/directories |
+| `db_sqlite` | Execute SQL on SQLite (WASM) |
+| `db_redis` | Execute Redis commands (40+ commands) |
+| `db_mysql` | Execute MySQL SQL (auto-translated to SQLite) |
+| `db_postgres` | Execute PostgreSQL SQL (auto-translated to SQLite) |
+| `run_code` | Run Go / Python / C++ / Rust code |
+| `compile_go` | Cross-compile Go to native binaries (PE/ELF/Mach-O) |
+| `git` | Run Git commands |
+| `http` | Send HTTP requests to any URL |
+| `llm` | Call an AI language model (sub-agent capability) |
+| `api_call` | Call REST APIs with JSON parsing |
+| `sysinfo` | Get system information |
+| `done` | Signal task completion |
+
+**How it works:**
+
+1. User gives a goal: `pi "create a Go program that prints hello world and run it"`
+2. Agent builds a system prompt listing all available tools with their schemas
+3. LLM decides the first action: `{"tool":"fs_write","args":{"path":"hello.go","content":"package main..."}}`
+4. OS executes the tool, returns the observation
+5. LLM decides the next action based on the observation
+6. Loop continues until the LLM signals `done` or max steps reached
+
+**Adding a new tool** takes 5 lines of code:
+
+```javascript
+this._tools['my_tool'] = {
+  desc: 'Description for the LLM',
+  params: { input: 'string (required) — what it needs' },
+  exec: function(args) {
+    return Promise.resolve('result');
+  }
+};
+```
+
+The LLM automatically discovers and uses it on the next turn.
+
+### 🗄️ SamDB — 4 Database Engines
+
+All databases run entirely in the browser with IndexedDB persistence. No server, no network.
+
+| Engine | Implementation | Persistence | Capabilities |
+|---|---|---|---|
+| **SQLite** | sql.js WASM (CDN lazy-loaded) | IndexedDB | Full SQL: CREATE, INSERT, SELECT, UPDATE, DELETE, JOIN, PRAGMA, etc. |
+| **Redis** | Pure JS (hand-written) | IndexedDB | 40+ commands: String, Hash, List, Set, Sorted Set, Keys, TTL, EXPIRE |
+| **MySQL** | Dialect translator → SQLite | IndexedDB | AUTO_INCREMENT, VARCHAR(n), DATETIME, ENUM, ENGINE=InnoDB, etc. |
+| **PostgreSQL** | Dialect translator → SQLite | IndexedDB | SERIAL, TIMESTAMPTZ, JSONB, UUID, $1 params, ::casts, ILIKE, RETURNING |
+
+**Shell commands:**
+
+```bash
+$ sqlite "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)"
+$ sqlite "INSERT INTO users VALUES (1, 'Alice', 'alice@example.com')"
+$ sqlite "SELECT * FROM users"
+
+$ redis-cli "SET mykey 'hello'"
+$ redis-cli "GET mykey"
+$ redis-cli "HSET user:1 name Alice email alice@example.com"
+$ redis-cli "HGETALL user:1"
+
+$ mysql "CREATE TABLE posts (id INT AUTO_INCREMENT PRIMARY KEY, title VARCHAR(255), content LONGTEXT) ENGINE=InnoDB"
+$ psql "CREATE TABLE logs (id SERIAL PRIMARY KEY, msg TEXT, created_at TIMESTAMPTZ DEFAULT NOW())"
+```
+
+**JavaScript API:**
+
+```javascript
+SamDB.sqlite.exec("SELECT * FROM users");
+SamDB.redis.exec("SET key value");
+SamDB.mysql.exec("INSERT INTO posts (title) VALUES ('Hello')");
+SamDB.postgres.exec("SELECT * FROM logs WHERE msg ILIKE '%error%'");
+```
+
+### 🧠 SamAPI.llm — Universal LLM API
+
+OpenAI-compatible LLM interface built into the OS. Pre-configured with endpoint URL and model; user provides their own API key.
+
+```bash
+# Configure (one-time)
+$ llm-config your-api-key-here
+
+# Quick AI question
+$ llm "what is the capital of France?"
+
+# Use a different model
+$ llm-config your-key gpt-4o
+```
+
+```javascript
+// JavaScript API
+SamAPI.llm.configure('https://your-endpoint/v1/chat/completions', 'your-key', 'model-name');
+SamAPI.llm.ask("Explain quantum computing").then(r => console.log(r));
+SamAPI.llm.chat([{role:'user', content:'Hello'}], { max_tokens: 100 });
+```
+
+### 🔥 Real Compilation — SamGo Compiler v3.0
+
+A from-scratch Go → x86-64 compiler that generates **real native binaries**, no Go toolchain needed:
 
 | Target | Format | Status |
 |---|---|---|
@@ -33,19 +154,9 @@ SamGo Compiler v3.0 — a from-scratch Go → x86-64 compiler that generates **r
 | darwin/arm64 | Mach-O | ✅ |
 | js/wasm | WebAssembly | ✅ |
 
-The compiler does **real code generation**:
-- Tokenizer → recursive descent parser → AST → x86-64 machine code → PE/ELF/Mach-O
-- Variables (stack frame, rbp-relative offsets)
-- Arithmetic (`+`, `-`, `*`, `/`, `%`)
-- Comparison (`==`, `!=`, `<`, `>`, `<=`, `>=`)
-- Logical (`&&`, `||`, `!`)
-- Assignment (`=`, `:=`, `+=`, `-=`, `++`, `--`)
-- **If/else** — real `jcc` conditional jumps
-- **For loops** — real `jmp`-back loops with condition check
-- Break/continue — jump to loop labels
-- Runtime itoa — integer → ASCII conversion in machine code
+Real code generation: Tokenizer → recursive descent parser → AST → x86-64 machine code → PE/ELF/Mach-O. Supports variables, arithmetic, comparisons, if/else (real `jcc` jumps), for loops (real `jmp`-back), break/continue, and runtime itoa.
 
-### 4 Language Engines
+### 💻 4 Language Engines
 
 | Language | Engine | Key Capabilities |
 |---|---|---|
@@ -56,13 +167,11 @@ The compiler does **real code generation**:
 
 All engines run in a Web Worker (non-blocking, queue-based execution).
 
-### Git (35 commands, real SHA-1)
+### 🔀 Git (35 commands, real SHA-1)
 
-Real SHA-1 object storage (80-round hash), blob/tree/commit objects, LCS diff, 3-way merge, stash, reflog.
+Real SHA-1 object storage, blob/tree/commit objects, LCS diff, 3-way merge, stash, reflog.
 
-Commands: `init`, `add`, `commit`, `log`, `status`, `diff`, `show`, `checkout`, `branch`, `merge`, `stash`, `reset`, `revert`, `tag`, `blame`, `cherry-pick`, `rebase`, `rm`, `mv`, `remote`, `clone`, `clean`, `shortlog`, `describe`, `reflog`, `fetch`, `pull`, `push`, `cat-file`, `ls-files`, `rev-parse`, `config`, `bisect`.
-
-### Unix-like Terminal
+### 📟 Unix-like Terminal
 
 Full pipe/redirect/chained command support:
 
@@ -74,44 +183,26 @@ echo "data" > output.txt
 cmd1 && cmd2 && cmd3
 ```
 
-Pipe commands: `grep` (`-i`, `-v`, `-c`, `-n`, `-E`), `wc` (`-l`, `-w`, `-c`), `head`, `tail`, `cat`, `sort` (`-r`, `-u`, `-n`), `uniq` (`-c`), `cut` (`-d`, `-f`), `tr`, `tee`.
+### 🌐 Real Networking
 
-### Real Networking
+`curl` (supports `-X`, `-H`, `-d`, `-s`, `-I`), `wget` (`-O`), `ping` — all use real `fetch()` with CORS proxy fallback.
 
-`curl` (supports `-X`, `-H`, `-d`, `-s`, `-I`), `wget` (`-O`), `ping` — all use real `fetch()` with CORS proxy fallback (corsproxy.io → allorigins.win → cors-anywhere).
+### 📁 File System + Persistence
 
-### File System + Persistence
+AlpineFS — in-memory file system with localStorage + IndexedDB persistence. Auto-save (debounced 500ms). Files survive browser restart.
 
-AlpineFS — in-memory file system with localStorage persistence. Auto-save (debounced 500ms). Files survive browser restart.
+### 🔌 AI Extensibility Layer
 
-### AI Extensibility Layer (Open Capabilities)
-
-The OS is **dynamically extensible by AI** — like `apt install`, but at runtime:
+The OS is dynamically extensible — like `apt install`, but at runtime:
 
 ```javascript
-// AI installs a jq command
 SamAPI.ext.installCommand('jq', function(args, stdin) {
-  var data = JSON.parse(stdin);
-  return JSON.stringify(data[args[0]]);
+  return JSON.stringify(JSON.parse(stdin)[args[0]]);
 }, 'JSON query tool');
-
-// Now this works in the terminal:
-// echo '{"a":1}' | jq a  →  1
+// Now: echo '{"a":1}' | jq a  →  1
 ```
 
-| Method | Description |
-|---|---|
-| `installCommand(name, handler, help)` | Install a shell command |
-| `uninstallCommand(name)` | Remove a command |
-| `installLanguage(lang, code, exts)` | Install a language engine into Worker |
-| `installCompiler(target, fn)` | Install a compiler backend |
-| `installTool(name, handler, help)` | Install a tool (make/cmake/jq) |
-| `list()` | List all installed extensions |
-| `capabilities()` | Full capability manifest |
-| `eval(code)` | Execute code in OS context |
-| `help(name)` | Get extension help |
-
-### Agent API (40+ methods)
+### 📡 Agent API (40+ methods)
 
 8 namespaces with postMessage bridging for programmatic control:
 
@@ -119,11 +210,10 @@ SamAPI.ext.installCommand('jq', function(args, stdin) {
 |---|---|
 | `fs` | read, write, append, delete, list, exists, mkdir, stat, copy, move |
 | `shell` | exec, execSync, execAsync, history |
-| `code` | runPython, runGo, runCpp, runRust, compileGo, stop, isRunning |
-| `git` | exec + 11 shortcuts (init, add, commit, log, status, diff, branch, ...) |
+| `code` | run, runPython, runGo, runCpp, runRust, compileGo, stop, isRunning |
+| `git` | exec + 11 shortcuts |
 | `net` | get, post, download, getJSON, postJSON |
-| `system` | info, state, packages |
-| `project` | create, tree, export, import |
+| `llm` | configure, chat, ask, models |
 | `ext` | installCommand, installLanguage, installCompiler, installTool, list, capabilities, eval, help |
 | `persist` | save, clear, usage |
 
@@ -140,74 +230,107 @@ SamAPI.ext.installCommand('jq', function(args, stdin) {
 ```bash
 git clone https://github.com/samaidev/samwebos.git
 cd samwebos
-# Serve via HTTP (file:// has CORS restrictions)
 python3 -m http.server 8899
 # Open http://localhost:8899/web-dev-vm.html
+```
+
+### Using the AI Agent
+
+```bash
+# 1. Configure your LLM API key (one-time)
+llm-config your-api-key-here
+
+# 2. Quick AI question
+llm "explain how TCP works"
+
+# 3. Launch the autonomous agent
+pi "create a Go program that prints hello world and run it"
+pi "create a SQLite database with a users table, insert 3 users, query them"
+pi "write a web server in Go and compile it to Windows .exe"
+pi "store data in Redis and retrieve it"
 ```
 
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│                    Browser (single HTML file)              │
-│                                                            │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────────────────┐│
-│  │  Editor   │  │ Terminal  │  │    File Browser          ││
-│  └────┬─────┘  └────┬─────┘  └───────────┬──────────────┘│
-│       │              │                     │               │
-│  ┌────┴──────────────┴─────────────────────┴─────────────┐│
-│  │              Shell (pipes, redirects, chains)          ││
-│  │         + AI-installed custom commands                  ││
-│  └────┬──────────────┬──────────────┬──────────────┬─────┘│
-│       │              │              │              │       │
-│  ┌────┴─────┐  ┌─────┴────┐  ┌─────┴────┐  ┌─────┴─────┐ │
-│  │AlpineFS  │  │  SamNet  │  │  SamGit  │  │ SamAPI    │ │
-│  │(persist) │  │(fetch+   │  │(SHA-1,   │  │(40+ methods│ │
-│  │          │  │ CORS)    │  │ 35 cmds) │  │ + ext)    │ │
-│  └──────────┘  └──────────┘  └──────────┘  └───────────┘ │
-│                                                            │
-│  ┌──────────────────────────────────────────────────────┐ │
-│  │              Web Worker (non-blocking)                │ │
-│  │  ┌────────┐ ┌────────┐ ┌────────┐ ┌────────┐        │ │
-│  │  │ py.js  │ │ go.js  │ │cpp.js  │ │rust.js │        │ │
-│  │  │(329KB) │ │(179KB) │ │(139KB) │ │(118KB) │        │ │
-│  │  └────────┘ └────────┘ └────────┘ └────────┘        │ │
-│  │  ┌─────────────────────────────────────────┐         │ │
-│  │  │  SamGo Compiler v3.0 (85KB)              │         │ │
-│  │  │  Go source → x86-64 → PE/ELF/Mach-O     │         │ │
-│  │  └─────────────────────────────────────────┘         │ │
-│  └──────────────────────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│                    Browser (single HTML file, ~1.1MB)              │
+│                                                                    │
+│  ┌──────────┐  ┌──────────┐  ┌──────────────────────────────────┐│
+│  │  Editor   │  │ Terminal  │  │       File Browser               ││
+│  └────┬─────┘  └────┬─────┘  └───────────┬──────────────────────┘│
+│       │              │                     │                       │
+│  ┌────┴──────────────┴─────────────────────┴─────────────────────┐│
+│  │              Shell (pipes, redirects, chains)                   ││
+│  │    + AI commands: pi, llm, llm-config                           ││
+│  └────┬──────────────┬──────────────┬──────────────┬──────────────┘│
+│       │              │              │              │                │
+│  ┌────┴─────┐  ┌─────┴────┐  ┌─────┴────┐  ┌──────┴──────┐        │
+│  │AlpineFS  │  │  SamNet  │  │  SamGit  │  │  SamDB      │        │
+│  │(persist) │  │(fetch+   │  │(SHA-1,   │  │SQLite WASM  │        │
+│  │          │  │ CORS)    │  │ 35 cmds) │  │Redis JS     │        │
+│  │          │  │          │  │          │  │MySQL/PG compat│     │
+│  └──────────┘  └──────────┘  └──────────┘  └─────────────┘        │
+│                                                                    │
+│  ┌────────────────────────────────────────────────────────────────┐│
+│  │                    Pi Agent v3                                  ││
+│  │  LLM ←→ Tool Selection ←→ Observation Loop                     ││
+│  │  17 tools: shell, fs, db, code, git, http, llm, api_call...   ││
+│  └────────────────────────┬───────────────────────────────────────┘│
+│                           │ direct function calls                   │
+│  ┌────────────────────────┴───────────────────────────────────────┐│
+│  │              Web Worker (non-blocking)                          ││
+│  │  ┌────────┐ ┌────────┐ ┌────────┐ ┌────────┐                  ││
+│  │  │ py.js  │ │ go.js  │ │cpp.js  │ │rust.js │                  ││
+│  │  └────────┘ └────────┘ └────────┘ └────────┘                  ││
+│  │  ┌─────────────────────────────────────────┐                   ││
+│  │  │  SamGo Compiler v3.0 (85KB)              │                   ││
+│  │  │  Go source → x86-64 → PE/ELF/Mach-O     │                   ││
+│  │  └─────────────────────────────────────────┘                   ││
+│  └────────────────────────────────────────────────────────────────┘│
+│                                                                    │
+│  ┌────────────────────────────────────────────────────────────────┐│
+│  │  SamAPI.llm — Universal LLM API                                 ││
+│  │  OpenAI-compatible · configure(url, key, model) · chat()       ││
+│  └────────────────────────────────────────────────────────────────┘│
+│                                                                    │
+│  ┌────────────────────────────────────────────────────────────────┐│
+│  │  IndexedDB — Persistence Layer                                  ││
+│  │  SQLite database · Redis data · File system                     ││
+│  └────────────────────────────────────────────────────────────────┘│
+└────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Tech Stack
 
-- **Single file HTML** — CSS + JS inlined, works offline
-- **Zero dependencies** — no npm, no CDN, no external services
+- **Single file HTML** — CSS + JS inlined, works offline (except sql.js CDN and LLM API)
+- **Zero npm dependencies** — no build step, no node_modules
 - **Web Worker** — all code execution is non-blocking
-- **localStorage** — file system + Git persistence
-- **postMessage** — Agent API bridging
+- **IndexedDB** — database + file system persistence
+- **localStorage** — settings + state persistence
+- **sql.js WASM** — SQLite compiled to WebAssembly (lazy-loaded from CDN)
 
 ## Project Structure
 
 ```
 samwebos/
-├── web-dev-vm.html              # Single-file product (914KB)
+├── web-dev-vm.html              # Single-file product (~1.1MB)
+├── pi-agent-v3.js               # Pi Agent v3 source (17KB)
+├── samdb.js                     # SamDB database engines source (42KB)
 ├── samgo-compiler.cjs           # SamGo Compiler v3.0 source (77KB)
 ├── samgo-crossplatform.cjs      # Cross-platform extensions (41KB)
-├── AGENT_API.md                 # Agent API documentation (20KB)
+├── AGENT_API.md                 # Agent API documentation
 ├── README.md                    # This file (English)
 ├── README_cn.md                 # Chinese documentation
-├── .github/workflows/
-│   ├── ci.yml                   # HTML structure validation
-│   ├── build-release.yml        # Auto build + release
-│   └── build-go-wasm.yml        # WASM toolchain build
-└── README_cn.md                 # 中文文档
+└── .github/workflows/
+    ├── ci.yml                   # HTML structure validation
+    ├── build-release.yml        # Auto build + release
+    └── build-go-wasm.yml        # WASM toolchain build
 ```
 
 ## Releases
 
-Latest: [samwebos.html](https://github.com/samaidev/samwebos/releases/latest) (~914KB, single file)
+Latest: [samwebos.html](https://github.com/samaidev/samwebos/releases/latest) (~1.1MB, single file)
 
 ## License
 
@@ -216,3 +339,4 @@ MIT
 ## Related
 
 - [samjslinux](https://github.com/samaidev/samjslinux) — Language engine source (py.js, go.js, cpp.js, rust.js)
+- [apishare](https://github.com/samaidev/apishare) — AI agent platform (hosts SamWebOS at /webos)

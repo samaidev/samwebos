@@ -1224,6 +1224,11 @@ function lookupClass(cls, name){
 }
 function bindMethod(inst, fn){
   if(fn instanceof PyFunc) return new PyBound(inst, fn);
+  // [v1.21.22] PyNative 也绑 self（与 getAttr 访问路径同语义）：
+  // binop/pyEq/ordCmp 里 lookupClass 拿到 PyNative 后直接
+  // callValue([operand]) —— self 丢失 → dunder 实现里读不到实例
+  // （datetime 算术/比较全崩的引擎级根因）。
+  if(fn instanceof PyNative) return new PyNative(fn.name, (a, kw) => fn.fn([inst].concat(a || []), kw));
   return fn;
 }
 function getAttr(obj, name, iv){
@@ -3662,6 +3667,14 @@ globalThis.__pyModules = {
     return m;
   },
   datetime(iv){
+    // [v1.21.22] 重写：datetime.now().year 等 year/month/day/hour/minute/
+    // second 属性访问此前全缺（实例只存 _jsdate——AI 第一行代码就报
+    // AttributeError）；datetime±timedelta / datetime-datetime 算术、
+    // ==/</> 比较、timedelta.total_seconds、weekday（周一=0，此前直接返回
+    // JS getDay() 周日=0 的错误值）、date.today() 类属性全补。
+    // 实例 attrs 全量镜像 6 字段（_jsdate 为真值源），算术经毫秒归一。
+    // bindMethod 已修：PyNative dunder 在 binop/pyEq/ordCmp 路径此前
+    // 收不到 self（datetime 算术比较全崩的引擎级根因）。
     const m = new PyModule('datetime');
     const pad2 = (n) => String(n).padStart(2, '0');
     function fmtTime(fmt, d){
@@ -3692,24 +3705,58 @@ globalThis.__pyModules = {
       }
       return out;
     }
-    const mkDT = (d) => {
-      const inst = new PyInstance(dtCls);
+    const dtCls = new PyClass('datetime', null);
+    const dateCls = new PyClass('date', null);
+    const tdCls = new PyClass('timedelta', null);
+    // 实例 = _jsdate 真值源 + 6 字段镜像（getAttr 直取）
+    const syncFields = (inst, d) => {
       inst.attrs.set('_jsdate', d);
+      inst.attrs.set('year', d.getFullYear());
+      inst.attrs.set('month', d.getMonth() + 1);
+      inst.attrs.set('day', d.getDate());
+      inst.attrs.set('hour', d.getHours());
+      inst.attrs.set('minute', d.getMinutes());
+      inst.attrs.set('second', d.getSeconds());
       return inst;
     };
+    const mkDT = (d) => syncFields(new PyInstance(dtCls), d);
+    const mkDate = (d) => syncFields(new PyInstance(dateCls), new Date(d.getFullYear(), d.getMonth(), d.getDate()));
     const SELF = (inst) => inst.attrs.get('_jsdate');
-    const dtCls = new PyClass('datetime', null);
-    dtCls.ns.set('__init__', new PyNative('__init__', (args, kw) => {
-      const self = iv.curSelf;
-      const y = args.length ? pyToNum(args[0]) : 1970;
-      const mo = args.length > 1 ? pyToNum(args[1]) : 1;
-      const dd = args.length > 2 ? pyToNum(args[2]) : 1;
-      const h = kw.h ? pyToNum(kw.h) : (args.length > 3 ? pyToNum(args[3]) : 0);
-      const mi = kw.min ? pyToNum(kw.min) : (args.length > 4 ? pyToNum(args[4]) : 0);
-      const s = kw.s !== undefined ? pyToNum(kw.s) : (args.length > 5 ? pyToNum(args[5]) : 0);
-      self.attrs.set('_jsdate', new Date(y, mo - 1, dd, h, mi, s));
+    const isDT = (v) => v && v.__pyinst && (v.cls === dtCls || v.cls === dateCls);
+    const isTD = (v) => v && v.__pyinst && v.cls === tdCls;
+    const py2 = (v) => (v === null || v === undefined) ? 0 : (typeof v === 'boolean' ? (v ? 1 : 0) : (typeof v === 'number' ? v : Number(v) || 0));
+    const tdSec = (td) => {
+      const a = td.attrs;
+      const t = a.get('total_seconds_val');
+      if(t !== undefined) return py2(t);
+      return (py2(a.get('days')) || 0) * 86400 + (py2(a.get('hours')) || 0) * 3600 + (py2(a.get('seconds')) || 0);
+    };
+    const mkTDFromSec = (sec) => {
+      const inst = new PyInstance(tdCls);
+      inst.attrs.set('total_seconds_val', sec);
+      inst.attrs.set('days', sec >= 0 ? Math.floor(sec / 86400) : Math.ceil(sec / 86400));
+      inst.attrs.set('seconds', sec % 86400);
+      inst.attrs.set('hours', 0);
+      inst.attrs.set('minutes', 0);
+      return inst;
+    };
+    const dtInit = new PyNative('__init__', (a, kw) => {
+      // [v1.21.22] instantiate 的 PyBound 路径：a[0]=实例（self 位），
+      // 位置实参从 a[1] 起。kw 形态不受影响。curSelf 惯例在 PyNative
+      // 路径从未生效（v1.21.18 起类构造即崩的根因）。
+      const self = a[0];
+      const args = a.slice(1);
+      const g = (n, i, dflt) => {
+        if(kw && kw[n] !== undefined) return py2(kw[n]);
+        if(args.length > i && args[i] !== null && args[i] !== undefined) return py2(args[i]);
+        return dflt;
+      };
+      const y = g('year', 0, 1970), mo = g('month', 1, 1), dd = g('day', 2, 1);
+      const h = g('hour', 3, 0), mi = g('minute', 4, 0), s = g('second', 5, 0);
+      syncFields(self, new Date(y, mo - 1, dd, h, mi, s));
       return null;
-    }));
+    });
+    dtCls.ns.set('__init__', dtInit);
     dtCls.ns.set('now', new PyNative('now', () => mkDT(new Date())));
     dtCls.ns.set('today', new PyNative('today', () => mkDT(new Date())));
     dtCls.ns.set('strptime', new PyNative('strptime', (a) => {
@@ -3720,38 +3767,116 @@ globalThis.__pyModules = {
     dtCls.ns.set('strftime', new PyNative('strftime', (a) => fmtTime(pyStr(a[1] !== undefined ? a[1] : a[0]), SELF(a[0]))));
     dtCls.ns.set('isoformat', new PyNative('isoformat', (a) => {
       const d = SELF(a[0]);
-      return pad2(d.getFullYear()) + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+      return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
     }));
     dtCls.ns.set('timestamp', new PyNative('timestamp', (a) => Math.floor(SELF(a[0]).getTime() / 1000)));
-    dtCls.ns.set('weekday', new PyNative('weekday', (a) => SELF(a[0]).getDay()));
+    // weekday：周一=0（CPython 语义）；此前直接 getDay() 周日=0 是错误值
+    const wd = (d) => (d.getDay() + 6) % 7;
+    dtCls.ns.set('weekday', new PyNative('weekday', (a) => wd(SELF(a[0]))));
     dtCls.ns.set('__repr__', new PyNative('__repr__', (a) => {
       const d = SELF(a[0]);
       return 'datetime.datetime(' + d.getFullYear() + ', ' + (d.getMonth() + 1) + ', ' + d.getDate() + ', ' + d.getHours() + ', ' + d.getMinutes() + ', ' + d.getSeconds() + ')';
     }));
-    const dateCls = new PyClass('date', null);
-    dateCls.ns.set('__init__', dtCls.ns.get('__init__'));
-    dateCls.ns.set('today', new PyNative('today', () => mkDT(new Date())));
+    dtCls.ns.set('__str__', new PyNative('__str__', (a) => {
+      const d = SELF(a[0]);
+      return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+    }));
+    // 算术：datetime ± timedelta → datetime；datetime - datetime → timedelta
+    dtCls.ns.set('__add__', new PyNative('__add__', (a) => {
+      const self = a[0], td = a[1];
+      if(!isTD(td)) throw new PyErr('TypeError', "unsupported operand type(s) for +: 'datetime' and '" + typeName(td) + "'");
+      return mkDT(new Date(SELF(self).getTime() + tdSec(td) * 1000));
+    }));
+    dtCls.ns.set('__sub__', new PyNative('__sub__', (a) => {
+      const self = a[0], o = a[1];
+      if(isTD(o)) return mkDT(new Date(SELF(self).getTime() - tdSec(o) * 1000));
+      if(isDT(o)) return mkTDFromSec((SELF(self).getTime() - SELF(o).getTime()) / 1000);
+      throw new PyErr('TypeError', "unsupported operand type(s) for -: 'datetime' and '" + typeName(o) + "'");
+    }));
+    // 比较：datetime == datetime / < >（sorted/max 常用）
+    const dtCmp = (self, o) => {
+      if(!isDT(o)) return null;
+      const x = SELF(self).getTime(), y = SELF(o).getTime();
+      return x < y ? -1 : (x > y ? 1 : 0);
+    };
+    dtCls.ns.set('__eq__', new PyNative('__eq__', (a) => dtCmp(a[0], a[1]) === 0));
+    dtCls.ns.set('__lt__', new PyNative('__lt__', (a) => dtCmp(a[0], a[1]) < 0));
+    dtCls.ns.set('__gt__', new PyNative('__gt__', (a) => dtCmp(a[0], a[1]) > 0));
+    dtCls.ns.set('__le__', new PyNative('__le__', (a) => { const c = dtCmp(a[0], a[1]); return c !== null && c <= 0; }));
+    dtCls.ns.set('__ge__', new PyNative('__ge__', (a) => { const c = dtCmp(a[0], a[1]); return c !== null && c >= 0; }));
+    // date 类：today 只取年月日
+    dateCls.ns.set('__init__', dtInit);
+    dateCls.ns.set('today', new PyNative('today', () => mkDate(new Date())));
     dateCls.ns.set('strftime', new PyNative('strftime', (a) => fmtTime(pyStr(a[1] !== undefined ? a[1] : a[0]), SELF(a[0]))));
     dateCls.ns.set('isoformat', new PyNative('isoformat', (a) => {
       const d = SELF(a[0]);
-      return pad2(d.getFullYear()) + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+      return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
     }));
-    const tdCls = new PyClass('timedelta', null);
-    tdCls.ns.set('__init__', new PyNative('__init__', (args, kw) => {
-      const self = iv.curSelf;
-      self.attrs.set('days', kw.days ? pyToNum(kw.days) : (args.length ? pyToNum(args[0]) : 0));
-      self.attrs.set('hours', kw.hours ? pyToNum(kw.hours) : (args.length > 1 ? pyToNum(args[1]) : 0));
-      self.attrs.set('seconds', kw.seconds ? pyToNum(kw.seconds) : (args.length > 2 ? pyToNum(args[2]) : 0));
+    dateCls.ns.set('weekday', new PyNative('weekday', (a) => wd(SELF(a[0]))));
+    dateCls.ns.set('__repr__', new PyNative('__repr__', (a) => {
+      const d = SELF(a[0]);
+      return 'datetime.date(' + d.getFullYear() + ', ' + (d.getMonth() + 1) + ', ' + d.getDate() + ')';
+    }));
+    dateCls.ns.set('__eq__', dtCls.ns.get('__eq__'));
+    dateCls.ns.set('__lt__', dtCls.ns.get('__lt__'));
+    dateCls.ns.set('__gt__', dtCls.ns.get('__gt__'));
+    dateCls.ns.set('__add__', dtCls.ns.get('__add__'));
+    dateCls.ns.set('__sub__', dtCls.ns.get('__sub__'));
+    // timedelta：CPython 全参数形态折算 total_seconds；属性直读
+    tdCls.ns.set('__init__', new PyNative('__init__', (a, kw) => {
+      const self = a[0];               // PyBound 路径 a[0]=实例
+      const args = a.slice(1);         // 位置实参从 a[1] 起
+      const g = (n, i) => {
+        if(kw && kw[n] !== undefined) return py2(kw[n]);
+        if(args.length > i && args[i] !== null && args[i] !== undefined) return py2(args[i]);
+        return 0;
+      };
+      const days = g('days', 0), seconds = g('seconds', 1), hours = g('hours', 2);
+      const minutes = (kw && kw.minutes !== undefined) ? py2(kw.minutes) : 0;
+      const weeks = (kw && kw.weeks !== undefined) ? py2(kw.weeks) : 0;
+      const milliseconds = (kw && kw.milliseconds !== undefined) ? py2(kw.milliseconds) : 0;
+      const microseconds = (kw && kw.microseconds !== undefined) ? py2(kw.microseconds) : 0;
+      const total = days * 86400 + seconds + hours * 3600 + minutes * 60 + weeks * 604800 + milliseconds / 1000 + microseconds / 1e6;
+      self.attrs.set('total_seconds_val', total);
+      self.attrs.set('days', total >= 0 ? Math.floor(total / 86400) : Math.ceil(total / 86400));
+      self.attrs.set('seconds', total % 86400);
+      self.attrs.set('hours', 0);
+      self.attrs.set('minutes', 0);
       return null;
     }));
+    tdCls.ns.set('total_seconds', new PyNative('total_seconds', (a) => tdSec(a[0])));
     tdCls.ns.set('__repr__', new PyNative('__repr__', (a) => {
       const self = a[0];
-      return 'datetime.timedelta(days=' + pyRepr(self.attrs.get('days'), 1) + ', hours=' + pyRepr(self.attrs.get('hours'), 1) + ', seconds=' + pyRepr(self.attrs.get('seconds'), 1) + ')';
+      const t = tdSec(self);
+      const d = py2(self.attrs.get('days'));
+      const rem = Math.abs(t - d * 86400);
+      const h = Math.floor(rem / 3600), mi = Math.floor((rem % 3600) / 60), s = Math.floor(rem % 60);
+      const p2 = (n) => String(n).padStart(2, '0');
+      return (t < 0 ? '-' : '') + d + ', ' + p2(h) + ':' + p2(mi) + ':' + p2(s);
+    }));
+    tdCls.ns.set('__str__', tdCls.ns.get('__repr__'));
+    tdCls.ns.set('__eq__', new PyNative('__eq__', (a) => {
+      const self = a[0], o = a[1];
+      if(!isTD(o)) return false;
+      return tdSec(self) === tdSec(o);
+    }));
+    tdCls.ns.set('__lt__', new PyNative('__lt__', (a) => tdSec(a[0]) < tdSec(a[1])));
+    tdCls.ns.set('__add__', new PyNative('__add__', (a) => {
+      const self = a[0], o = a[1];
+      if(isTD(o)) return mkTDFromSec(tdSec(self) + tdSec(o));
+      if(isDT(o)) return mkDT(new Date(SELF(o).getTime() + tdSec(self) * 1000));
+      throw new PyErr('TypeError', "unsupported operand type(s) for +: 'timedelta' and '" + typeName(o) + "'");
+    }));
+    tdCls.ns.set('__radd__', tdCls.ns.get('__add__'));
+    tdCls.ns.set('__sub__', new PyNative('__sub__', (a) => {
+      const self = a[0], o = a[1];
+      if(!isTD(o)) throw new PyErr('TypeError', "unsupported operand type(s) for -: 'timedelta' and '" + typeName(o) + "'");
+      return mkTDFromSec(tdSec(self) - tdSec(o));
     }));
     m.ns.set('date', dateCls);
     m.ns.set('datetime', dtCls);
     m.ns.set('timedelta', tdCls);
-    m.ns.set('time', new PyNative('time', (a) => mkDT(new Date(1970, 0, 1, a.length ? pyToNum(a[0]) : 0, a.length > 1 ? pyToNum(a[1]) : 0))));
+    m.ns.set('time', new PyNative('time', (a) => mkDT(new Date(1970, 0, 1, a.length ? py2(a[0]) : 0, a.length > 1 ? py2(a[1]) : 0))));
     return m;
   },
   re(iv){

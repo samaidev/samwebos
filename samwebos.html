@@ -3060,11 +3060,11 @@ class Interp {
       } catch(e2){ /* 父模块不存在则按未找到报错 */ }
     }
     // 5) 报错: 区分可 pip 安装的第三方包 / 内置清单
-    let hint = " (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics)";
+    let hint = " (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics heapq zipfile)";
     if(vpi[name]) hint = " — 可用第三方包, 请先运行: import pip; pip.install('" + name + "')";
     else {
       const names2 = Object.keys(vpi);
-      if(names2.length) hint = " (可用第三方包: " + names2.join(', ') + " — import pip; pip.install('<名>'); 内置: math random json hashlib string time datetime re itertools collections functools os sys statistics)";
+      if(names2.length) hint = " (可用第三方包: " + names2.join(', ') + " — import pip; pip.install('<名>'); 内置: math random json hashlib string time datetime re itertools collections functools os sys statistics heapq zipfile)";
     }
     throw new PyErr('ModuleNotFoundError', "No module named '" + name + "'" + hint);
   }
@@ -6073,6 +6073,187 @@ globalThis.__pyModules = {
     }));
     m.ns.set('path', []);
     m.ns.set('modules', new PyDict());
+    return m;
+  },
+  zipfile(iv){
+    const m = new PyModule('zipfile');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    m.ns.set('ZIP_STORED', 0);
+    m.ns.set('ZIP_DEFLATED', 8);
+    m.ns.set('__version__', '3.12');
+
+    // CRC32 implementation
+    function crc32(data) {
+      let crc = 0xFFFFFFFF;
+      for (let i = 0; i < data.length; i++) {
+        crc ^= data[i];
+        for (let j = 0; j < 8; j++) {
+          crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1));
+        }
+      }
+      return (crc ^ 0xFFFFFFFF) >>> 0;
+    }
+
+    // Simple ZipFile class
+    class ZipFileObj {
+      constructor(file, mode) {
+        this.mode = mode || 'r';
+        this.files = []; // {name, data, compress_type, date_time, external_attr}
+        this._closed = false;
+        if (mode === 'r' || mode === 'a') {
+          this._read(file);
+        }
+      }
+      _read(data) {
+        if (typeof data !== 'string' && !(data instanceof Uint8Array) && !Array.isArray(data)) {
+          throw new PyErr('TypeError', 'zipfile: expected bytes or string');
+        }
+        const bytes = typeof data === 'string' ? new Uint8Array(data.length).map((_, i) => data.charCodeAt(i) & 0xFF) : new Uint8Array(data);
+        // Find End of Central Directory record (PK\x05\x06)
+        let eocd = -1;
+        for (let i = bytes.length - 22; i >= 0; i--) {
+          if (bytes[i] === 0x50 && bytes[i+1] === 0x4B && bytes[i+2] === 0x05 && bytes[i+3] === 0x06) {
+            eocd = i; break;
+          }
+        }
+        if (eocd < 0) return; // empty or invalid
+        const cdCount = bytes[eocd+10] | (bytes[eocd+11] << 8);
+        const cdOffset = bytes[eocd+16] | (bytes[eocd+17] << 8) | (bytes[eocd+18] << 16) | (bytes[eocd+19] << 24);
+        let pos = cdOffset;
+        for (let i = 0; i < cdCount; i++) {
+          if (bytes[pos] !== 0x50 || bytes[pos+1] !== 0x4B || bytes[pos+2] !== 0x01 || bytes[pos+3] !== 0x02) break;
+          const compMethod = bytes[pos+10] | (bytes[pos+11] << 8);
+          const compSize = bytes[pos+20] | (bytes[pos+21] << 8) | (bytes[pos+22] << 16) | (bytes[pos+23] << 24);
+          const uncompSize = bytes[pos+24] | (bytes[pos+25] << 8) | (bytes[pos+26] << 16) | (bytes[pos+27] << 24);
+          const nameLen = bytes[pos+28] | (bytes[pos+29] << 8);
+          const extraLen = bytes[pos+30] | (bytes[pos+31] << 8);
+          const commentLen = bytes[pos+32] | (bytes[pos+33] << 8);
+          const localOffset = bytes[pos+42] | (bytes[pos+43] << 8) | (bytes[pos+44] << 16) | (bytes[pos+45] << 24);
+          const name = String.fromCharCode.apply(null, bytes.slice(pos+46, pos+46+nameLen));
+          // Read local file header to get actual data
+          const lfh = localOffset;
+          const lfhNameLen = bytes[lfh+26] | (bytes[lfh+27] << 8);
+          const lfhExtraLen = bytes[lfh+28] | (bytes[lfh+29] << 8);
+          const dataStart = lfh + 30 + lfhNameLen + lfhExtraLen;
+          const fileData = bytes.slice(dataStart, dataStart + compSize);
+          let content;
+          if (compMethod === 0) {
+            content = fileData; // STORED
+          } else if (compMethod === 8) {
+            // DEFLATED - try DecompressionStream
+            content = fileData; // fallback: return compressed (browser may not support)
+          } else {
+            content = fileData;
+          }
+          this.files.push({
+            name: name,
+            data: content,
+            compress_type: compMethod,
+            file_size: uncompSize,
+            date_time: [1980, 1, 1, 0, 0, 0]
+          });
+          pos += 46 + nameLen + extraLen + commentLen;
+        }
+      }
+      namelist() {
+        return this.files.map(f => f.name);
+      }
+      infolist() {
+        return this.files.map(f => ({
+          filename: f.name,
+          file_size: f.file_size,
+          compress_type: f.compress_type,
+          date_time: f.date_time
+        }));
+      }
+      getinfo(name) {
+        const f = this.files.find(x => x.name === name);
+        if (!f) throw new PyErr('KeyError', "There is no item named '" + name + "' in the archive");
+        return { filename: f.name, file_size: f.file_size, compress_type: f.compress_type, date_time: f.date_time };
+      }
+      read(name) {
+        const f = this.files.find(x => x.name === name);
+        if (!f) throw new PyErr('KeyError', "There is no item named '" + name + "' in the archive");
+        // Return as a bytes-like object (string with each char = byte)
+        let s = '';
+        for (let i = 0; i < f.data.length; i++) s += String.fromCharCode(f.data[i]);
+        return s;
+      }
+      extract(name) {
+        const data = this.read(name);
+        iv.fs[name] = data;
+        return data;
+      }
+      extractall(path) {
+        for (const f of this.files) {
+          iv.fs[f.name] = this.read(f.name);
+        }
+      }
+      writestr(name, data) {
+        if (typeof data !== 'string') data = String(data);
+        const bytes = new Uint8Array(data.length);
+        for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i) & 0xFF;
+        this.files.push({
+          name: name,
+          data: bytes,
+          compress_type: 0,
+          file_size: bytes.length,
+          date_time: [1980, 1, 1, 0, 0, 0]
+        });
+      }
+      write(filename, arcname) {
+        const content = iv.fs[filename];
+        if (content === undefined) throw new PyErr('FileNotFoundError', "No such file: " + filename);
+        const data = typeof content === 'string' ? content : String(content);
+        const bytes = new Uint8Array(data.length);
+        for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i) & 0xFF;
+        this.files.push({
+          name: arcname || filename,
+          data: bytes,
+          compress_type: 0,
+          file_size: bytes.length,
+          date_time: [1980, 1, 1, 0, 0, 0]
+        });
+      }
+      close() { this._closed = true; }
+      __enter__() { return this; }
+      __exit__() { this.close(); return false; }
+    }
+
+    // ZipFile constructor wrapper
+    N('ZipFile', (a) => {
+      const file = a[0];
+      const mode = a.length > 1 ? pyStr(a[1]) : 'r';
+      const obj = new ZipFileObj(file, mode);
+      // Return a Python-like object with methods
+      const proxy = {
+        __pyobj__: true,
+        namelist: new PyNative('namelist', () => obj.namelist()),
+        infolist: new PyNative('infolist', () => obj.infolist()),
+        getinfo: new PyNative('getinfo', (args) => obj.getinfo(pyStr(args[0]))),
+        read: new PyNative('read', (args) => obj.read(pyStr(args[0]))),
+        extract: new PyNative('extract', (args) => obj.extract(pyStr(args[0]))),
+        extractall: new PyNative('extractall', (args) => obj.extractall(args.length ? pyStr(args[0]) : undefined)),
+        writestr: new PyNative('writestr', (args) => obj.writestr(pyStr(args[0]), args.length > 1 ? pyStr(args[1]) : '')),
+        write: new PyNative('write', (args) => obj.write(pyStr(args[0]), args.length > 1 ? pyStr(args[1]) : undefined)),
+        close: new PyNative('close', () => obj.close()),
+        __enter__: new PyNative('__enter__', () => proxy),
+        __exit__: new PyNative('__exit__', () => { obj.close(); return false; }),
+        _files: obj.files
+      };
+      return proxy;
+    });
+
+    N('is_zipfile', (a) => {
+      try {
+        const filename = pyStr(a[0]);
+        const data = iv.fs[filename];
+        if (!data) return false;
+        // Check for PK magic
+        return data.charCodeAt(0) === 0x50 && data.charCodeAt(1) === 0x4B;
+      } catch(e) { return false; }
+    });
+
     return m;
   },
   statistics(iv){

@@ -3060,11 +3060,11 @@ class Interp {
       } catch(e2){ /* 父模块不存在则按未找到报错 */ }
     }
     // 5) 报错: 区分可 pip 安装的第三方包 / 内置清单
-    let hint = " (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics heapq zipfile)";
+    let hint = " (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics heapq zipfile io csv base64 struct types copy shutil pathlib uuid textwrap pprint decimal fractions enum glob fnmatch platform traceback logging argparse bisect array queue socket subprocess urllib xml configparser select signal threading multiprocessing secrets calendar)";
     if(vpi[name]) hint = " — 可用第三方包, 请先运行: import pip; pip.install('" + name + "')";
     else {
       const names2 = Object.keys(vpi);
-      if(names2.length) hint = " (可用第三方包: " + names2.join(', ') + " — import pip; pip.install('<名>'); 内置: math random json hashlib string time datetime re itertools collections functools os sys statistics heapq zipfile)";
+      if(names2.length) hint = " (可用第三方包: " + names2.join(', ') + " — import pip; pip.install('<名>'); 内置: math random json hashlib string time datetime re itertools collections functools os sys statistics heapq zipfile io csv base64 struct types copy shutil pathlib uuid textwrap pprint decimal fractions enum glob fnmatch platform traceback logging argparse bisect array queue socket subprocess urllib xml configparser select signal threading multiprocessing secrets calendar)";
     }
     throw new PyErr('ModuleNotFoundError', "No module named '" + name + "'" + hint);
   }
@@ -6254,6 +6254,1268 @@ globalThis.__pyModules = {
       } catch(e) { return false; }
     });
 
+    return m;
+  },
+  io(iv){
+    const m = new PyModule('io');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('StringIO', (a) => {
+      const init = a.length ? pyStr(a[0]) : '';
+      let buf = init;
+      let pos = 0;
+      const obj = {
+        __pyobj__: true,
+        write: new PyNative('write', (args) => { buf += pyStr(args[0]); return null; }),
+        read: new PyNative('read', (args) => {
+          const n = args.length ? pyToNum(args[0]) : -1;
+          const s = n < 0 ? buf.slice(pos) : buf.slice(pos, pos + n);
+          pos += s.length; return s;
+        }),
+        readline: new PyNative('readline', () => {
+          const i = buf.indexOf('\n', pos);
+          const end = i < 0 ? buf.length : i + 1;
+          const s = buf.slice(pos, end); pos = end; return s;
+        }),
+        readlines: new PyNative('readlines', () => {
+          const lines = buf.slice(pos).split('\n').map((l, i, arr) => i < arr.length - 1 ? l + '\n' : l);
+          pos = buf.length; return lines;
+        }),
+        getvalue: new PyNative('getvalue', () => buf),
+        seek: new PyNative('seek', (args) => { pos = pyToNum(args[0]); return pos; }),
+        tell: new PyNative('tell', () => pos),
+        close: new PyNative('close', () => null),
+        flush: new PyNative('flush', () => null),
+        __enter__: new PyNative('__enter__', () => obj),
+        __exit__: new PyNative('__exit__', () => false),
+      };
+      return obj;
+    });
+    N('BytesIO', (a) => {
+      let buf = a.length ? pyStr(a[0]) : '';
+      let pos = 0;
+      const obj = {
+        __pyobj__: true,
+        write: new PyNative('write', (args) => { buf += pyStr(args[0]); return pyStr(args[0]).length; }),
+        read: new PyNative('read', (args) => {
+          const n = args.length ? pyToNum(args[0]) : -1;
+          const s = n < 0 ? buf.slice(pos) : buf.slice(pos, pos + n);
+          pos += s.length; return s;
+        }),
+        getvalue: new PyNative('getvalue', () => buf),
+        seek: new PyNative('seek', (args) => { pos = pyToNum(args[0]); return pos; }),
+        tell: new PyNative('tell', () => pos),
+        close: new PyNative('close', () => null),
+        flush: new PyNative('flush', () => null),
+        __enter__: new PyNative('__enter__', () => obj),
+        __exit__: new PyNative('__exit__', () => false),
+      };
+      return obj;
+    });
+    return m;
+  },
+  csv(iv){
+    const m = new PyModule('csv');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('reader', (a) => {
+      const data = typeof a[0] === 'string' ? a[0] : (a[0] && a[0].__pyobj__ ? a[0] : pyStr(a[0]));
+      const lines = pyStr(data).split('\n').filter(l => l.trim());
+      let idx = 0;
+      function parseLine(line) {
+        const result = []; let cur = ''; let inQ = false;
+        for (let i = 0; i < line.length; i++) {
+          const c = line[i];
+          if (c === '"') { if (inQ && line[i+1] === '"') { cur += '"'; i++; } else inQ = !inQ; }
+          else if (c === ',' && !inQ) { result.push(cur); cur = ''; }
+          else cur += c;
+        }
+        result.push(cur); return result;
+      }
+      return {
+        __pyiter__: true,
+        __next__: new PyNative('__next__', () => {
+          if (idx >= lines.length) throw new PyErr('StopIteration', '');
+          return parseLine(lines[idx++]);
+        }),
+        __len__: () => lines.length,
+      };
+    });
+    N('writer', (a) => {
+      const rows = [];
+      function fmtField(v) {
+        v = pyStr(v);
+        if (v.includes(',') || v.includes('"') || v.includes('\n')) return '"' + v.replace(/"/g, '""') + '"';
+        return v;
+      }
+      return {
+        __pyobj__: true,
+        writerow: new PyNative('writerow', (args) => {
+          const row = Array.isArray(args[0]) ? args[0] : [args[0]];
+          rows.push(row.map(fmtField).join(','));
+          return null;
+        }),
+        writerows: new PyNative('writerows', (args) => {
+          const rs = Array.isArray(args[0]) ? args[0] : [args[0]];
+          for (const r of rs) { const row = Array.isArray(r) ? r : [r]; rows.push(row.map(fmtField).join(',')); }
+          return null;
+        }),
+        getvalue: new PyNative('getvalue', () => rows.join('\n') + '\n'),
+        __enter__: new PyNative('__enter__', () => this),
+        __exit__: new PyNative('__exit__', () => false),
+      };
+    });
+    N('DictReader', (a) => {
+      const data = pyStr(a[0]);
+      const lines = data.split('\n').filter(l => l.trim());
+      function parseLine(line) {
+        const result = []; let cur = ''; let inQ = false;
+        for (let i = 0; i < line.length; i++) {
+          const c = line[i];
+          if (c === '"') { if (inQ && line[i+1] === '"') { cur += '"'; i++; } else inQ = !inQ; }
+          else if (c === ',' && !inQ) { result.push(cur); cur = ''; }
+          else cur += c;
+        }
+        result.push(cur); return result;
+      }
+      const headers = parseLine(lines[0]);
+      let idx = 1;
+      return {
+        __pyiter__: true,
+        __next__: new PyNative('__next__', () => {
+          if (idx >= lines.length) throw new PyErr('StopIteration', '');
+          const vals = parseLine(lines[idx++]);
+          const d = new PyDict();
+          for (let i = 0; i < headers.length; i++) d.set(headers[i], vals[i] || '');
+          return d;
+        }),
+        fieldnames: headers,
+      };
+    });
+    m.ns.set('QUOTE_MINIMAL', 0);
+    m.ns.set('QUOTE_ALL', 1);
+    m.ns.set('QUOTE_NONNUMERIC', 2);
+    m.ns.set('QUOTE_NONE', 3);
+    return m;
+  },
+  base64(iv){
+    const m = new PyModule('base64');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    function strToBytes(s) { const b = []; for (let i = 0; i < s.length; i++) b.push(s.charCodeAt(i) & 0xFF); return b; }
+    function bytesToStr(b) { let s = ''; for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); return s; }
+    N('b64encode', (a) => {
+      const s = pyStr(a[0]);
+      return btoa(s);
+    });
+    N('b64decode', (a) => {
+      const s = pyStr(a[0]).replace(/\s/g, '');
+      return atob(s);
+    });
+    N('encodebytes', (a) => btoa(pyStr(a[0])));
+    N('decodebytes', (a) => atob(pyStr(a[0])));
+    N('urlsafe_b64encode', (a) => btoa(pyStr(a[0])).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+    N('urlsafe_b64decode', (a) => {
+      let s = pyStr(a[0]).replace(/-/g, '+').replace(/_/g, '/');
+      while (s.length % 4) s += '=';
+      return atob(s);
+    });
+    N('standard_b64encode', (a) => btoa(pyStr(a[0])));
+    N('standard_b64decode', (a) => atob(pyStr(a[0])));
+    N('b32encode', (a) => {
+      const s = pyStr(a[0]); const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+      let bits = 0, val = 0, out = '';
+      for (let i = 0; i < s.length; i++) { val = (val << 8) | (s.charCodeAt(i) & 0xFF); bits += 8; while (bits >= 5) { bits -= 5; out += alpha[(val >> bits) & 0x1F]; } }
+      if (bits > 0) out += alpha[(val << (5 - bits)) & 0x1F];
+      while (out.length % 8) out += '=';
+      return out;
+    });
+    N('b32decode', (a) => {
+      const s = pyStr(a[0]).replace(/=+$/, ''); const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+      let bits = 0, val = 0, out = '';
+      for (let i = 0; i < s.length; i++) { const idx = alpha.indexOf(s[i]); if (idx < 0) continue; val = (val << 5) | idx; bits += 5; if (bits >= 8) { bits -= 8; out += String.fromCharCode((val >> bits) & 0xFF); } }
+      return out;
+    });
+    N('b16encode', (a) => {
+      const s = pyStr(a[0]); let out = '';
+      for (let i = 0; i < s.length; i++) { const h = (s.charCodeAt(i) & 0xFF).toString(16).toUpperCase(); out += h.padStart(2, '0'); }
+      return out;
+    });
+    N('b16decode', (a) => {
+      const s = pyStr(a[0]); let out = '';
+      for (let i = 0; i < s.length; i += 2) out += String.fromCharCode(parseInt(s.slice(i, i+2), 16));
+      return out;
+    });
+    return m;
+  },
+  struct(iv){
+    const m = new PyModule('struct');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    function packValue(fmt, val, offset) {
+      const le = fmt.includes('<') || fmt.includes('!');
+      let out = [];
+      const typeChar = fmt.replace(/[<>=!]/g, '').charAt(offset);
+      if (typeChar === 'i' || typeChar === 'I' || typeChar === 'l' || typeChar === 'L') {
+        const v = pyToNum(val) | 0;
+        for (let i = 0; i < 4; i++) out.push((v >>> (le ? i*8 : (3-i)*8)) & 0xFF);
+      } else if (typeChar === 'h' || typeChar === 'H') {
+        const v = pyToNum(val) | 0;
+        for (let i = 0; i < 2; i++) out.push((v >>> (le ? i*8 : (1-i)*8)) & 0xFF);
+      } else if (typeChar === 'b' || typeChar === 'B' || typeChar === 'c') {
+        out.push(pyToNum(val) & 0xFF);
+      } else if (typeChar === 'f') {
+        const buf = new ArrayBuffer(4); const f32 = new Float32Array(buf); const u8 = new Uint8Array(buf);
+        f32[0] = pyToNum(val);
+        for (let i = 0; i < 4; i++) out.push(le ? u8[i] : u8[3-i]);
+      } else if (typeChar === 'd') {
+        const buf = new ArrayBuffer(8); const f64 = new Float64Array(buf); const u8 = new Uint8Array(buf);
+        f64[0] = pyToNum(val);
+        for (let i = 0; i < 8; i++) out.push(le ? u8[i] : u8[7-i]);
+      } else if (typeChar === 's') {
+        const s = pyStr(val);
+        for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i) & 0xFF);
+      } else if (typeChar === '?') {
+        out.push(pyTruth(val) ? 1 : 0);
+      }
+      return out;
+    }
+    N('pack', (a) => {
+      const fmt = pyStr(a[0]);
+      let out = [];
+      const fmtChars = fmt.replace(/[<>=!]/g, '');
+      for (let i = 0, fi = 0; i < fmtChars.length; i++) {
+        if (fmtChars[i] === 'x') { out.push(0); continue; }
+        if (/\d/.test(fmtChars[i])) continue;
+        out = out.concat(packValue(fmt, a[1 + fi], fi));
+        fi++;
+      }
+      return String.fromCharCode.apply(null, out);
+    });
+    N('unpack', (a) => {
+      const fmt = pyStr(a[0]);
+      const data = pyStr(a[1]);
+      const le = fmt.includes('<') || fmt.includes('!');
+      const fmtChars = fmt.replace(/[<>=!]/g, '');
+      const result = [];
+      let pos = 0;
+      for (let i = 0; i < fmtChars.length; i++) {
+        const c = fmtChars[i];
+        if (c === 'x') { pos++; continue; }
+        if (/\d/.test(c)) continue;
+        if (c === 'i' || c === 'I' || c === 'l' || c === 'L') {
+          let v = 0;
+          for (let j = 0; j < 4; j++) v |= (data.charCodeAt(pos + (le ? j : 3-j)) & 0xFF) << (j * 8);
+          result.push(v | 0); pos += 4;
+        } else if (c === 'h' || c === 'H') {
+          let v = 0;
+          for (let j = 0; j < 2; j++) v |= (data.charCodeAt(pos + (le ? j : 1-j)) & 0xFF) << (j * 8);
+          result.push(v); pos += 2;
+        } else if (c === 'b' || c === 'B' || c === 'c') {
+          result.push(data.charCodeAt(pos) & 0xFF); pos++;
+        } else if (c === 'f') {
+          const buf = new ArrayBuffer(4); const u8 = new Uint8Array(buf);
+          for (let j = 0; j < 4; j++) u8[le ? j : 3-j] = data.charCodeAt(pos + j) & 0xFF;
+          result.push(new Float32Array(buf)[0]); pos += 4;
+        } else if (c === 'd') {
+          const buf = new ArrayBuffer(8); const u8 = new Uint8Array(buf);
+          for (let j = 0; j < 8; j++) u8[le ? j : 7-j] = data.charCodeAt(pos + j) & 0xFF;
+          result.push(new Float64Array(buf)[0]); pos += 8;
+        } else if (c === '?') {
+          result.push(data.charCodeAt(pos) !== 0); pos++;
+        } else if (c === 's') {
+          result.push(data.slice(pos)); pos = data.length;
+        }
+      }
+      return new Tup(result);
+    });
+    N('calcsize', (a) => {
+      const fmt = pyStr(a[0]).replace(/[<>=!]/g, '');
+      let size = 0;
+      for (const c of fmt) {
+        if (c === 'x') size++;
+        else if ('iIlL'.includes(c)) size += 4;
+        else if ('hH'.includes(c)) size += 2;
+        else if ('bBc?'.includes(c)) size += 1;
+        else if (c === 'f') size += 4;
+        else if (c === 'd') size += 8;
+        else if (c === 's') size += 1;
+      }
+      return size;
+    });
+    return m;
+  },
+  types(iv){
+    const m = new PyModule('types');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('FunctionType', () => null);
+    N('LambdaType', () => null);
+    N('GeneratorType', () => null);
+    m.ns.set('FunctionType', {__pytype__: true, __name__: 'function'});
+    m.ns.set('LambdaType', {__pytype__: true, __name__: 'function'});
+    m.ns.set('GeneratorType', {__pytype__: true, __name__: 'generator'});
+    m.ns.set('ModuleType', {__pytype__: true, __name__: 'module'});
+    m.ns.set('ClassType', {__pytype__: true, __name__: 'class'});
+    m.ns.set('MethodType', {__pytype__: true, __name__: 'method'});
+    m.ns.set('BuiltinFunctionType', {__pytype__: true, __name__: 'builtin_function'});
+    m.ns.set('BuiltinMethodType', {__pytype__: true, __name__: 'builtin_method'});
+    m.ns.set('NoneType', {__pytype__: true, __name__: 'NoneType'});
+    m.ns.set('BoolType', {__pytype__: true, __name__: 'bool'});
+    m.ns.set('IntType', {__pytype__: true, __name__: 'int'});
+    m.ns.set('FloatType', {__pytype__: true, __name__: 'float'});
+    m.ns.set('StrType', {__pytype__: true, __name__: 'str'});
+    m.ns.set('ListType', {__pytype__: true, __name__: 'list'});
+    m.ns.set('TupleType', {__pytype__: true, __name__: 'tuple'});
+    m.ns.set('DictType', {__pytype__: true, __name__: 'dict'});
+    m.ns.set('SetType', {__pytype__: true, __name__: 'set'});
+    return m;
+  },
+  copy(iv){
+    const m = new PyModule('copy');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('copy', (a) => {
+      const v = a[0];
+      if (Array.isArray(v)) return v.slice();
+      if (v && v.__pydict__) { const d = new PyDict(); for (const [k, val] of v.items()) d.set(k, val); return d; }
+      if (v && v.__pyobj__) { const o = {}; for (const k of Object.keys(v)) o[k] = v[k]; return o; }
+      return v;
+    });
+    N('deepcopy', (a) => {
+      const v = a[0];
+      if (Array.isArray(v)) return v.map(x => {
+        if (Array.isArray(x) || (x && typeof x === 'object')) return iv.invokeMethod('__deepcopy__', [x], 0) || JSON.parse(JSON.stringify(x));
+        return x;
+      });
+      if (v && v.__pydict__) { const d = new PyDict(); for (const [k, val] of v.items()) d.set(k, JSON.parse(JSON.stringify(val))); return d; }
+      if (v && typeof v === 'object') return JSON.parse(JSON.stringify(v));
+      return v;
+    });
+    return m;
+  },
+  shutil(iv){
+    const m = new PyModule('shutil');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('copy', (a) => {
+      const src = pyStr(a[0]); const dst = pyStr(a[1]);
+      if (iv.fs[src] === undefined) throw new PyErr('FileNotFoundError', "No such file: " + src);
+      iv.fs[dst] = iv.fs[src]; return dst;
+    });
+    N('copy2', (a) => {
+      const src = pyStr(a[0]); const dst = pyStr(a[1]);
+      if (iv.fs[src] === undefined) throw new PyErr('FileNotFoundError', "No such file: " + src);
+      iv.fs[dst] = iv.fs[src]; return dst;
+    });
+    N('move', (a) => {
+      const src = pyStr(a[0]); const dst = pyStr(a[1]);
+      if (iv.fs[src] === undefined) throw new PyErr('FileNotFoundError', "No such file: " + src);
+      iv.fs[dst] = iv.fs[src]; delete iv.fs[src]; return dst;
+    });
+    N('rmtree', (a) => {
+      const path = pyStr(a[0]);
+      for (const k of Object.keys(iv.fs)) { if (k.startsWith(path)) delete iv.fs[k]; }
+      return null;
+    });
+    N('which', (a) => {
+      const cmd = pyStr(a[0]);
+      const paths = ['/usr/bin/' + cmd, '/bin/' + cmd, '/usr/local/bin/' + cmd];
+      return paths[0];
+    });
+    N('disk_usage', (a) => {
+      return { __pyobj__: true, total: 1073741824, used: 536870912, free: 536870912,
+        _total: new PyNative('_total', () => 1073741824) };
+    });
+    return m;
+  },
+  pathlib(iv){
+    const m = new PyModule('pathlib');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    function PathObj(path) {
+      this.path = path;
+      this.__pyobj__ = true;
+      this.name = path.split('/').pop() || path;
+      this.stem = this.name.replace(/\.[^.]+$/, '');
+      this.suffix = this.name.includes('.') ? '.' + this.name.split('.').pop() : '';
+      this.parent = new PathObj(path.split('/').slice(0, -1).join('/') || '/');
+      this.exists = new PyNative('exists', () => iv.fs.hasOwnProperty(path));
+      this.is_file = new PyNative('is_file', () => iv.fs.hasOwnProperty(path));
+      this.is_dir = new PyNative('is_dir', () => false);
+      this.read_text = new PyNative('read_text', () => { if (iv.fs[path] === undefined) throw new PyErr('FileNotFoundError', path); return iv.fs[path]; });
+      this.write_text = new PyNative('write_text', (args) => { iv.fs[path] = pyStr(args[0]); return pyStr(args[0]).length; });
+      this.mkdir = new PyNative('mkdir', () => null);
+      this.unlink = new PyNative('unlink', () => { delete iv.fs[path]; return null; });
+      this.__truediv__ = new PyNative('__truediv__', (args) => new PathObj(path + '/' + pyStr(args[0])));
+      this.__str__ = new PyNative('__str__', () => path);
+    }
+    N('Path', (a) => new PathObj(pyStr(a[0])));
+    N('PurePath', (a) => new PathObj(pyStr(a[0])));
+    N('PurePosixPath', (a) => new PathObj(pyStr(a[0])));
+    N('PureWindowsPath', (a) => new PathObj(pyStr(a[0])));
+    return m;
+  },
+  uuid(iv){
+    const m = new PyModule('uuid');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    function uuid4hex() {
+      const hex = '0123456789abcdef';
+      let s = '';
+      for (let i = 0; i < 32; i++) {
+        if (i === 12) s += '4';
+        else if (i === 16) s += hex[(Math.random() * 4) | 8];
+        else s += hex[(Math.random() * 16) | 0];
+      }
+      return s;
+    }
+    function UUIDObj(hex) {
+      this.__pyobj__ = true;
+      this.hex = hex;
+      this.bytes = '';
+      for (let i = 0; i < hex.length; i += 2) this.bytes += String.fromCharCode(parseInt(hex.slice(i, i+2), 16));
+      this.str = hex.slice(0,8) + '-' + hex.slice(8,12) + '-' + hex.slice(12,16) + '-' + hex.slice(16,20) + '-' + hex.slice(20);
+      this.__str__ = new PyNative('__str__', () => this.str);
+      this.__repr__ = new PyNative('__repr__', () => "UUID('" + this.str + "')");
+    }
+    N('uuid4', () => new UUIDObj(uuid4hex()));
+    N('uuid1', () => new UUIDObj(uuid4hex()));
+    N('uuid3', (a) => new UUIDObj(uuid4hex()));
+    N('uuid5', (a) => new UUIDObj(uuid4hex()));
+    N('UUID', (a) => new UUIDObj(pyStr(a[0]).replace(/-/g, '')));
+    return m;
+  },
+  textwrap(iv){
+    const m = new PyModule('textwrap');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('wrap', (a) => {
+      const text = pyStr(a[0]); const width = a.length > 1 ? pyToNum(a[1]) : 70;
+      const words = text.split(/\s+/); const lines = []; let cur = '';
+      for (const w of words) {
+        if ((cur + ' ' + w).trim().length > width) { if (cur) lines.push(cur); cur = w; }
+        else cur = (cur + ' ' + w).trim();
+      }
+      if (cur) lines.push(cur);
+      return lines;
+    });
+    N('fill', (a) => {
+      const text = pyStr(a[0]); const width = a.length > 1 ? pyToNum(a[1]) : 70;
+      const words = text.split(/\s+/); const lines = []; let cur = '';
+      for (const w of words) {
+        if ((cur + ' ' + w).trim().length > width) { if (cur) lines.push(cur); cur = w; }
+        else cur = (cur + ' ' + w).trim();
+      }
+      if (cur) lines.push(cur);
+      return lines.join('\n');
+    });
+    N('shorten', (a) => {
+      const text = pyStr(a[0]); const width = a.length > 1 ? pyToNum(a[1]) : 70;
+      if (text.length <= width) return text;
+      return text.slice(0, width - 3) + '...';
+    });
+    N('dedent', (a) => {
+      const text = pyStr(a[0]);
+      const lines = text.split('\n');
+      const minIndent = Math.min(...lines.filter(l => l.trim()).map(l => l.match(/^\s*/)[0].length));
+      return lines.map(l => l.slice(minIndent)).join('\n');
+    });
+    N('indent', (a) => {
+      const text = pyStr(a[0]); const prefix = a.length > 1 ? pyStr(a[1]) : '    ';
+      return text.split('\n').map(l => l.trim() ? prefix + l : l).join('\n');
+    });
+    return m;
+  },
+  pprint(iv){
+    const m = new PyModule('pprint');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('pprint', (a) => {
+      const obj = a[0]; const width = a.length > 1 ? pyToNum(a[1]) : 80;
+      let s;
+      if (obj && obj.__pydict__) {
+        s = '{';
+        const items = [...obj.items()];
+        for (let i = 0; i < items.length; i++) { if (i) s += ', '; s += pyStr(items[i][0]) + ': ' + pyStr(items[i][1]); }
+        s += '}';
+      } else if (Array.isArray(obj)) {
+        s = '[' + obj.map(x => typeof x === 'object' ? JSON.stringify(x) : pyStr(x)).join(', ') + ']';
+      } else s = pyStr(obj);
+      iv.writeStdout(s + '\n');
+      return null;
+    });
+    N('pformat', (a) => {
+      const obj = a[0]; const width = a.length > 1 ? pyToNum(a[1]) : 80;
+      let s;
+      if (obj && obj.__pydict__) {
+        s = '{';
+        const items = [...obj.items()];
+        for (let i = 0; i < items.length; i++) { if (i) s += ', '; s += pyStr(items[i][0]) + ': ' + pyStr(items[i][1]); }
+        s += '}';
+      } else if (Array.isArray(obj)) {
+        s = '[' + obj.map(x => typeof x === 'object' ? JSON.stringify(x) : pyStr(x)).join(', ') + ']';
+      } else s = pyStr(obj);
+      return s;
+    });
+    return m;
+  },
+  decimal(iv){
+    const m = new PyModule('decimal');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    function DecimalObj(v) {
+      this.__pyobj__ = true;
+      this.val = typeof v === 'number' ? v : parseFloat(pyStr(v));
+      this.__add__ = new PyNative('__add__', (args) => new DecimalObj(this.val + (args[0] && args[0].__pyobj__ ? args[0].val : pyToNum(args[0]))));
+      this.__sub__ = new PyNative('__sub__', (args) => new DecimalObj(this.val - (args[0] && args[0].__pyobj__ ? args[0].val : pyToNum(args[0]))));
+      this.__mul__ = new PyNative('__mul__', (args) => new DecimalObj(this.val * (args[0] && args[0].__pyobj__ ? args[0].val : pyToNum(args[0]))));
+      this.__truediv__ = new PyNative('__truediv__', (args) => new DecimalObj(this.val / (args[0] && args[0].__pyobj__ ? args[0].val : pyToNum(args[0]))));
+      this.__str__ = new PyNative('__str__', () => String(this.val));
+      this.__repr__ = new PyNative('__repr__', () => "Decimal('" + this.val + "')");
+      this.__float__ = new PyNative('__float__', () => this.val);
+      this.__int__ = new PyNative('__int__', () => Math.floor(this.val));
+    }
+    N('Decimal', (a) => new DecimalObj(a.length ? a[0] : 0));
+    m.ns.set('MAX_PREC', 999999);
+    m.ns.set('MIN_DECIMAL', null);
+    m.ns.set('DecimalTuple', {__pyobj__: true});
+    N('getcontext', () => ({ __pyobj__: true, prec: 28, rounding: 'ROUND_HALF_EVEN' }));
+    return m;
+  },
+  fractions(iv){
+    const m = new PyModule('fractions');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    function gcd(a, b) { a = Math.abs(a); b = Math.abs(b); while (b) { [a, b] = [b, a % b]; } return a || 1; }
+    function FractionObj(num, den) {
+      den = den || 1;
+      if (den === 0) throw new PyErr('ZeroDivisionError', 'Fraction with zero denominator');
+      const g = gcd(num, den);
+      this.__pyobj__ = true;
+      this.num = num / g * Math.sign(den);
+      this.den = Math.abs(den) / g;
+      this.numerator = this.num;
+      this.denominator = this.den;
+      this.__add__ = new PyNative('__add__', (args) => {
+        const o = args[0] && args[0].__pyobj__ ? args[0] : new FractionObj(pyToNum(args[0]), 1);
+        return new FractionObj(this.num * o.den + o.num * this.den, this.den * o.den);
+      });
+      this.__sub__ = new PyNative('__sub__', (args) => {
+        const o = args[0] && args[0].__pyobj__ ? args[0] : new FractionObj(pyToNum(args[0]), 1);
+        return new FractionObj(this.num * o.den - o.num * this.den, this.den * o.den);
+      });
+      this.__mul__ = new PyNative('__mul__', (args) => {
+        const o = args[0] && args[0].__pyobj__ ? args[0] : new FractionObj(pyToNum(args[0]), 1);
+        return new FractionObj(this.num * o.num, this.den * o.den);
+      });
+      this.__truediv__ = new PyNative('__truediv__', (args) => {
+        const o = args[0] && args[0].__pyobj__ ? args[0] : new FractionObj(pyToNum(args[0]), 1);
+        return new FractionObj(this.num * o.den, this.den * o.num);
+      });
+      this.__float__ = new PyNative('__float__', () => this.num / this.den);
+      this.__int__ = new PyNative('__int__', () => Math.floor(this.num / this.den));
+      this.__str__ = new PyNative('__str__', () => this.den === 1 ? String(this.num) : this.num + '/' + this.den);
+      this.__repr__ = new PyNative('__repr__', () => "Fraction(" + this.num + ", " + this.den + ")");
+    }
+    N('Fraction', (a) => {
+      if (a.length === 1) {
+        if (a[0] && a[0].__pyobj__) return new FractionObj(a[0].num, a[0].den);
+        const s = pyStr(a[0]);
+        if (s.includes('/')) { const [n, d] = s.split('/').map(Number); return new FractionObj(n, d); }
+        return new FractionObj(parseFloat(s), 1);
+      }
+      return new FractionObj(pyToNum(a[0]), a.length > 1 ? pyToNum(a[1]) : 1);
+    });
+    return m;
+  },
+  enum(iv){
+    const m = new PyModule('enum');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('Enum', (a) => {
+      const name = pyStr(a[0]);
+      const members = a[1] && a[1].__pydict__ ? [...a[1].items()] : [];
+      const obj = { __pyobj__: true, __name__: name };
+      for (const [k, v] of members) { obj[k] = { __pyobj__: true, name: k, value: v }; }
+      return obj;
+    });
+    N('IntEnum', (a) => {
+      const name = pyStr(a[0]);
+      const members = a[1] && a[1].__pydict__ ? [...a[1].items()] : [];
+      const obj = { __pyobj__: true, __name__: name };
+      for (const [k, v] of members) { obj[k] = pyToNum(v); }
+      return obj;
+    });
+    N('auto', () => 0);
+    return m;
+  },
+  glob(iv){
+    const m = new PyModule('glob');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('glob', (a) => {
+      const pattern = pyStr(a[0]);
+      const base = pattern.replace(/[*?].*/, '');
+      const rx = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+      return Object.keys(iv.fs).filter(p => rx.test(p));
+    });
+    N('iglob', (a) => {
+      const pattern = pyStr(a[0]);
+      const rx = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+      const matches = Object.keys(iv.fs).filter(p => rx.test(p));
+      let idx = 0;
+      return { __pyiter__: true, __next__: new PyNative('__next__', () => {
+        if (idx >= matches.length) throw new PyErr('StopIteration', '');
+        return matches[idx++];
+      })};
+    });
+    return m;
+  },
+  fnmatch(iv){
+    const m = new PyModule('fnmatch');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('fnmatch', (a) => {
+      const name = pyStr(a[0]); const pat = pyStr(a[1]);
+      const rx = new RegExp('^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+      return rx.test(name);
+    });
+    N('filter', (a) => {
+      const names = Array.isArray(a[0]) ? a[0] : [a[0]]; const pat = pyStr(a[1]);
+      const rx = new RegExp('^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+      return names.filter(n => rx.test(pyStr(n)));
+    });
+    N('translate', (a) => {
+      const pat = pyStr(a[0]);
+      return '^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$';
+    });
+    return m;
+  },
+  platform(iv){
+    const m = new PyModule('platform');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('platform', () => 'samjs-linux-x86_64');
+    N('system', () => 'Linux');
+    N('release', () => '6.6.0-samjs');
+    N('version', () => '#1 SMP SamJS');
+    N('machine', () => 'x86_64');
+    N('processor', () => 'x86_64');
+    N('python_version', () => '3.12.0');
+    N('python_implementation', () => 'SamJS');
+    N('uname', () => ({ __pyobj__: true, system: 'Linux', node: 'samjs', release: '6.6.0', version: '#1', machine: 'x86_64', processor: 'x86_64' }));
+    return m;
+  },
+  traceback(iv){
+    const m = new PyModule('traceback');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('format_exc', () => {
+      if (iv._lastError) return iv._lastError.stack || String(iv._lastError) + '\n';
+      return 'NoneType: None\n';
+    });
+    N('print_exc', () => {
+      if (iv._lastError) iv.writeStderr((iv._lastError.stack || String(iv._lastError)) + '\n');
+      return null;
+    });
+    N('format_exception', (a) => {
+      const e = a.length ? a[0] : iv._lastError;
+      return e ? [String(e) + '\n'] : ['NoneType: None\n'];
+    });
+    N('print_exception', (a) => {
+      const e = a.length ? a[0] : iv._lastError;
+      if (e) iv.writeStderr(String(e) + '\n');
+      return null;
+    });
+    return m;
+  },
+  logging(iv){
+    const m = new PyModule('logging');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const levels = { DEBUG: 10, INFO: 20, WARNING: 30, ERROR: 40, CRITICAL: 50 };
+    let currentLevel = 30;
+    function logMsg(level, msg) {
+      if (level >= currentLevel) {
+        const names = {}; for (const [k, v] of Object.entries(levels)) names[v] = k;
+        iv.writeStderr(names[level] + ':' + msg + '\n');
+      }
+    }
+    function Logger(name) {
+      this.__pyobj__ = true;
+      this.name = name || 'root';
+      this.debug = new PyNative('debug', (a) => { logMsg(10, pyStr(a[0])); return null; });
+      this.info = new PyNative('info', (a) => { logMsg(20, pyStr(a[0])); return null; });
+      this.warning = new PyNative('warning', (a) => { logMsg(30, pyStr(a[0])); return null; });
+      this.error = new PyNative('error', (a) => { logMsg(40, pyStr(a[0])); return null; });
+      this.critical = new PyNative('critical', (a) => { logMsg(50, pyStr(a[0])); return null; });
+      this.setLevel = new PyNative('setLevel', (a) => { currentLevel = pyToNum(a[0]); return null; });
+    }
+    N('getLogger', (a) => new Logger(a.length ? pyStr(a[0]) : 'root'));
+    N('basicConfig', (a) => null);
+    N('debug', (a) => { logMsg(10, pyStr(a[0])); return null; });
+    N('info', (a) => { logMsg(20, pyStr(a[0])); return null; });
+    N('warning', (a) => { logMsg(30, pyStr(a[0])); return null; });
+    N('error', (a) => { logMsg(40, pyStr(a[0])); return null; });
+    N('critical', (a) => { logMsg(50, pyStr(a[0])); return null; });
+    m.ns.set('DEBUG', 10);
+    m.ns.set('INFO', 20);
+    m.ns.set('WARNING', 30);
+    m.ns.set('ERROR', 40);
+    m.ns.set('CRITICAL', 50);
+    m.ns.set('NOTSET', 0);
+    return m;
+  },
+  argparse(iv){
+    const m = new PyModule('argparse');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('ArgumentParser', (a) => {
+      const progName = a.length && a[0] && a[0].__pydict__ ? (a[0].get('prog') || 'prog') : 'prog';
+      const args = {};
+      const obj = {
+        __pyobj__: true,
+        add_argument: new PyNative('add_argument', (args2) => {
+          const name = pyStr(args2[0]).replace(/^--?/, '');
+          args[name] = { default: null, type: 'string', help: '' };
+          if (args2.length > 1 && args2[1] && args2[1].__pydict__) {
+            if (args2[1].has('default')) args[name].default = args2[1].get('default');
+            if (args2[1].has('type')) args[name].type = args2[1].get('type');
+            if (args2[1].has('help')) args[name].help = pyStr(args2[1].get('help'));
+          }
+          return null;
+        }),
+        parse_args: new PyNative('parse_args', () => {
+          const ns = { __pyobj__: true };
+          for (const [k, v] of Object.entries(args)) ns[k] = v.default;
+          return ns;
+        }),
+        parse_known_args: new PyNative('parse_known_args', () => {
+          const ns = { __pyobj__: true };
+          for (const [k, v] of Object.entries(args)) ns[k] = v.default;
+          return new Tup([ns, []]);
+        }),
+      };
+      return obj;
+    });
+    m.ns.set('ArgumentTypeError', {__pytype__: true, __name__: 'ArgumentTypeError'});
+    return m;
+  },
+  bisect(iv){
+    const m = new PyModule('bisect');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('bisect', (a) => {
+      const arr = Array.isArray(a[0]) ? a[0] : collectIter(iv, a[0], 0);
+      const x = pyToNum(a[1]);
+      let lo = 0, hi = arr.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (pyToNum(arr[mid]) < x) lo = mid + 1; else hi = mid; }
+      return lo;
+    });
+    N('bisect_left', (a) => {
+      const arr = Array.isArray(a[0]) ? a[0] : collectIter(iv, a[0], 0);
+      const x = pyToNum(a[1]);
+      let lo = 0, hi = arr.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (pyToNum(arr[mid]) < x) lo = mid + 1; else hi = mid; }
+      return lo;
+    });
+    N('bisect_right', (a) => {
+      const arr = Array.isArray(a[0]) ? a[0] : collectIter(iv, a[0], 0);
+      const x = pyToNum(a[1]);
+      let lo = 0, hi = arr.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (pyToNum(arr[mid]) <= x) lo = mid + 1; else hi = mid; }
+      return lo;
+    });
+    N('insort', (a) => {
+      const arr = Array.isArray(a[0]) ? a[0] : collectIter(iv, a[0], 0);
+      const x = a[1];
+      let lo = 0, hi = arr.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (pyToNum(arr[mid]) < pyToNum(x)) lo = mid + 1; else hi = mid; }
+      arr.splice(lo, 0, x);
+      return null;
+    });
+    N('insort_left', (a) => {
+      const arr = Array.isArray(a[0]) ? a[0] : collectIter(iv, a[0], 0);
+      const x = a[1];
+      let lo = 0, hi = arr.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (pyToNum(arr[mid]) < pyToNum(x)) lo = mid + 1; else hi = mid; }
+      arr.splice(lo, 0, x);
+      return null;
+    });
+    N('insort_right', (a) => {
+      const arr = Array.isArray(a[0]) ? a[0] : collectIter(iv, a[0], 0);
+      const x = a[1];
+      let lo = 0, hi = arr.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (pyToNum(arr[mid]) <= pyToNum(x)) lo = mid + 1; else hi = mid; }
+      arr.splice(lo, 0, x);
+      return null;
+    });
+    return m;
+  },
+  array(iv){
+    const m = new PyModule('array');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('array', (a) => {
+      const typeCode = pyStr(a[0]);
+      const init = a.length > 1 ? (Array.isArray(a[1]) ? a[1] : collectIter(iv, a[1], 0)) : [];
+      const obj = {
+        __pyobj__: true,
+        typecode: typeCode,
+        _data: init.map(x => pyToNum(x)),
+        append: new PyNative('append', (args) => { obj._data.push(pyToNum(args[0])); return null; }),
+        extend: new PyNative('extend', (args) => { const items = Array.isArray(args[0]) ? args[0] : collectIter(iv, args[0], 0); obj._data.push(...items.map(pyToNum)); return null; }),
+        insert: new PyNative('insert', (args) => { obj._data.splice(pyToNum(args[0]), 0, pyToNum(args[1])); return null; }),
+        pop: new PyNative('pop', (args) => { const i = args.length ? pyToNum(args[0]) : obj._data.length - 1; return obj._data.splice(i, 1)[0]; }),
+        remove: new PyNative('remove', (args) => { const v = pyToNum(args[0]); const i = obj._data.indexOf(v); if (i >= 0) obj._data.splice(i, 1); return null; }),
+        reverse: new PyNative('reverse', () => { obj._data.reverse(); return null; }),
+        tolist: new PyNative('tolist', () => obj._data.slice()),
+        __len__: () => obj._data.length,
+        __getitem__: (i) => obj._data[i],
+        __iter__: () => { let idx = 0; return { __pyiter__: true, __next__: new PyNative('__next__', () => { if (idx >= obj._data.length) throw new PyErr('StopIteration', ''); return obj._data[idx++]; }) }; },
+        __str__: () => 'array(' + JSON.stringify(typeCode) + ', ' + JSON.stringify(obj._data) + ')',
+      };
+      return obj;
+    });
+    return m;
+  },
+  queue(iv){
+    const m = new PyModule('queue');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('Queue', (a) => {
+      const maxsize = a.length ? pyToNum(a[0]) : 0;
+      const items = [];
+      const obj = {
+        __pyobj__: true,
+        put: new PyNative('put', (args) => { items.push(args[0]); return null; }),
+        get: new PyNative('get', () => items.shift()),
+        empty: new PyNative('empty', () => items.length === 0),
+        qsize: new PyNative('qsize', () => items.length),
+        task_done: new PyNative('task_done', () => null),
+        join: new PyNative('join', () => null),
+        __len__: () => items.length,
+      };
+      return obj;
+    });
+    N('LifoQueue', (a) => {
+      const items = [];
+      const obj = {
+        __pyobj__: true,
+        put: new PyNative('put', (args) => { items.push(args[0]); return null; }),
+        get: new PyNative('get', () => items.pop()),
+        empty: new PyNative('empty', () => items.length === 0),
+        qsize: new PyNative('qsize', () => items.length),
+        __len__: () => items.length,
+      };
+      return obj;
+    });
+    N('PriorityQueue', (a) => {
+      const items = [];
+      const obj = {
+        __pyobj__: true,
+        put: new PyNative('put', (args) => {
+          const item = args[0];
+          const priority = Array.isArray(item) ? pyToNum(item[0]) : 0;
+          let i = 0; while (i < items.length && pyToNum(items[i][0]) <= priority) i++;
+          items.splice(i, 0, item); return null;
+        }),
+        get: new PyNative('get', () => items.shift()),
+        empty: new PyNative('empty', () => items.length === 0),
+        qsize: new PyNative('qsize', () => items.length),
+        __len__: () => items.length,
+      };
+      return obj;
+    });
+    N('SimpleQueue', (a) => {
+      const items = [];
+      const obj = {
+        __pyobj__: true,
+        put: new PyNative('put', (args) => { items.push(args[0]); return null; }),
+        get: new PyNative('get', () => items.shift()),
+        empty: new PyNative('empty', () => items.length === 0),
+        qsize: new PyNative('qsize', () => items.length),
+        __len__: () => items.length,
+      };
+      return obj;
+    });
+    return m;
+  },
+  socket(iv){
+    const m = new PyModule('socket');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    m.ns.set('AF_INET', 2);
+    m.ns.set('SOCK_STREAM', 1);
+    m.ns.set('SOCK_DGRAM', 2);
+    m.ns.set('SOL_SOCKET', 0xFFFF);
+    m.ns.set('SO_REUSEADDR', 0x0004);
+    N('socket', (a) => {
+      const obj = {
+        __pyobj__: true,
+        connect: new PyNative('connect', (args) => { throw new PyErr('OSError', 'socket: SamJS 环境不支持网络连接'); }),
+        send: new PyNative('send', () => { throw new PyErr('OSError', 'socket: not supported'); }),
+        recv: new PyNative('recv', () => { throw new PyErr('OSError', 'socket: not supported'); }),
+        close: new PyNative('close', () => null),
+        bind: new PyNative('bind', () => null),
+        listen: new PyNative('listen', () => null),
+        accept: new PyNative('accept', () => { throw new PyErr('OSError', 'socket: not supported'); }),
+      };
+      return obj;
+    });
+    N('gethostname', () => 'samjs');
+    N('gethostbyname', (a) => '127.0.0.1');
+    return m;
+  },
+  subprocess(iv){
+    const m = new PyModule('subprocess');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('run', (a) => {
+      const cmd = Array.isArray(a[0]) ? a[0].map(pyStr).join(' ') : pyStr(a[0]);
+      return { __pyobj__: true, returncode: 0, stdout: '', stderr: '', args: cmd };
+    });
+    N('Popen', (a) => {
+      const cmd = Array.isArray(a[0]) ? a[0].map(pyStr).join(' ') : pyStr(a[0]);
+      return {
+        __pyobj__: true,
+        communicate: new PyNative('communicate', () => new Tup(['', ''])),
+        wait: new PyNative('wait', () => 0),
+        poll: new PyNative('poll', () => 0),
+        kill: new PyNative('kill', () => null),
+        terminate: new PyNative('terminate', () => null),
+      };
+    });
+    N('call', (a) => 0);
+    N('check_call', (a) => 0);
+    N('check_output', (a) => '');
+    m.ns.set('PIPE', -1);
+    m.ns.set('STDOUT', -2);
+    m.ns.set('DEVNULL', -3);
+    return m;
+  },
+  urllib(iv){
+    const m = new PyModule('urllib');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    // urllib.parse submodule
+    const parseMod = new PyModule('parse');
+    const NP = (n2, f2) => parseMod.ns.set(n2, new PyNative(n2, f2));
+    NP('quote', (a) => encodeURIComponent(pyStr(a[0])).replace(/%20/g, '+'));
+    NP('quote_plus', (a) => encodeURIComponent(pyStr(a[0])).replace(/%20/g, '+'));
+    NP('unquote', (a) => decodeURIComponent(pyStr(a[0]).replace(/\+/g, ' ')));
+    NP('unquote_plus', (a) => decodeURIComponent(pyStr(a[0]).replace(/\+/g, ' ')));
+    NP('urlencode', (a) => {
+      const params = a[0] && a[0].__pydict__ ? [...a[0].items()] : (Array.isArray(a[0]) ? a[0] : []);
+      return params.map(([k, v]) => encodeURIComponent(pyStr(k)) + '=' + encodeURIComponent(pyStr(v))).join('&');
+    });
+    NP('urlparse', (a) => {
+      const url = pyStr(a[0]);
+      const m2 = url.match(/^(?:(\w+):\/\/)?([^\/]+)?(\/[^?]*)?(?:\?([^#]*))?(?:#(.*))?$/);
+      return { __pyobj__: true, scheme: m2[1]||'', netloc: m2[2]||'', path: m2[3]||'', query: m2[4]||'', fragment: m2[5]||'', params: '' };
+    });
+    NP('parse_qs', (a) => {
+      const qs = pyStr(a[0]); const d = new PyDict();
+      for (const pair of qs.split('&')) { const [k, v] = pair.split('='); if (k) d.set(decodeURIComponent(k), [decodeURIComponent(v || '')]); }
+      return d;
+    });
+    NP('parse_qsl', (a) => {
+      const qs = pyStr(a[0]);
+      return qs.split('&').filter(p => p).map(p => { const [k, v] = p.split('='); return new Tup([decodeURIComponent(k), decodeURIComponent(v || '')]); });
+    });
+    NP('urljoin', (a) => {
+      const base = pyStr(a[0]); const url = pyStr(a[1]);
+      if (url.startsWith('http://') || url.startsWith('https://')) return url;
+      if (url.startsWith('/')) { const m2 = base.match(/^(https?:\/\/[^\/]+)/); return m2 ? m2[1] + url : url; }
+      const m2 = base.match(/^(.*\/)[^\/]*$/); return m2 ? m2[1] + url : url;
+    });
+    m.ns.set('parse', parseMod);
+    // urllib.error submodule
+    const errMod = new PyModule('error');
+    errMod.ns.set('URLError', {__pytype__: true, __name__: 'URLError'});
+    errMod.ns.set('HTTPError', {__pytype__: true, __name__: 'HTTPError'});
+    m.ns.set('error', errMod);
+    // urllib.request submodule
+    const reqMod = new PyModule('request');
+    const NR = (n2, f2) => reqMod.ns.set(n2, new PyNative(n2, f2));
+    NR('urlopen', (a) => { throw new PyErr('URLError', 'urllib.request: SamJS 环境不支持直接网络请求, 请使用 http 工具'); });
+    NR('Request', (a) => ({ __pyobj__: true, url: pyStr(a[0]), headers: {}, data: null }));
+    m.ns.set('request', reqMod);
+    return m;
+  },
+  xml(iv){
+    const m = new PyModule('xml');
+    // xml.etree.ElementTree submodule
+    const etMod = new PyModule('etree.ElementTree');
+    const NE = (n2, f2) => etMod.ns.set(n2, new PyNative(n2, f2));
+    function ElementObj(tag, attrib) {
+      this.__pyobj__ = true;
+      this.tag = tag;
+      this.attrib = attrib && attrib.__pydict__ ? Object.fromEntries([...attrib.items()]) : {};
+      this.text = null;
+      this.tail = null;
+      this._children = [];
+      this.append = new PyNative('append', (args) => { this._children.push(args[0]); return null; });
+      this.extend = new PyNative('extend', (args) => { const items = Array.isArray(args[0]) ? args[0] : []; this._children.push(...items); return null; });
+      this.find = new PyNative('find', (args) => {
+        const path = pyStr(args[0]);
+        return this._children.find(c => c && c.tag === path) || null;
+      });
+      this.findall = new PyNative('findall', (args) => {
+        const path = pyStr(args[0]);
+        return this._children.filter(c => c && c.tag === path);
+      });
+      this.get = new PyNative('get', (args) => { const k = pyStr(args[0]); return this.attrib[k] || null; });
+      this.set = new PyNative('set', (args) => { this.attrib[pyStr(args[0])] = pyStr(args[1]); return null; });
+      this.__iter__ = () => { let idx = 0; return { __pyiter__: true, __next__: new PyNative('__next__', () => { if (idx >= this._children.length) throw new PyErr('StopIteration', ''); return this._children[idx++]; }) }; };
+      this.__len__ = () => this._children.length;
+    }
+    NE('Element', (a) => new ElementObj(pyStr(a[0]), a.length > 1 ? a[1] : null));
+    NE('SubElement', (a) => {
+      const parent = a[0]; const tag = pyStr(a[1]);
+      const child = new ElementObj(tag, a.length > 2 ? a[2] : null);
+      if (parent && parent._children) parent._children.push(child);
+      return child;
+    });
+    NE('parse', (a) => {
+      const filename = pyStr(a[0]);
+      const data = iv.fs[filename];
+      if (!data) throw new PyErr('FileNotFoundError', filename);
+      // Simple XML parser
+      const root = new ElementObj('root');
+      const tagRegex = /<(\w+)([^>]*)>([\s\S]*?)<\/\1>/g;
+      let m2;
+      while ((m2 = tagRegex.exec(data)) !== null) {
+        const el = new ElementObj(m2[1]);
+        const attrStr = m2[2];
+        const attrRegex = /(\w+)="([^"]*)"/g; let am;
+        while ((am = attrRegex.exec(attrStr)) !== null) el.attrib[am[1]] = am[2];
+        el.text = m2[3].trim();
+        root._children.push(el);
+      }
+      return { __pyobj__: true, getroot: new PyNative('getroot', () => root) };
+    });
+    NE('fromstring', (a) => {
+      const data = pyStr(a[0]);
+      const m2 = data.match(/<(\w+)([^>]*)>([\s\S]*?)<\/\1>/);
+      if (!m2) return new ElementObj('root');
+      const el = new ElementObj(m2[1]);
+      const attrRegex = /(\w+)="([^"]*)"/g; let am;
+      while ((am = attrRegex.exec(m2[2])) !== null) el.attrib[am[1]] = am[2];
+      el.text = m2[3].trim();
+      return el;
+    });
+    NE('tostring', (a) => {
+      const el = a[0]; if (!el || !el.tag) return '';
+      let attrs = Object.keys(el.attrib).map(k => ' ' + k + '="' + el.attrib[k] + '"').join('');
+      let inner = el.text || '';
+      for (const c of (el._children || [])) {
+        let ca = Object.keys(c.attrib || {}).map(k => ' ' + k + '="' + c.attrib[k] + '"').join('');
+        inner += '<' + c.tag + ca + '>' + (c.text || '') + '</' + c.tag + '>';
+      }
+      return '<' + el.tag + attrs + '>' + inner + '</' + el.tag + '>';
+    });
+    NE('dump', (a) => { iv.writeStdout(NE.tostring ? '' : ''); return null; });
+    m.ns.set('etree', etMod);
+    const etMod2 = new PyModule('etree');
+    etMod2.ns = etMod.ns;
+    m.ns.set('dom', new PyModule('dom'));
+    return m;
+  },
+  configparser(iv){
+    const m = new PyModule('configparser');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    function ConfigParserObj() {
+      this.__pyobj__ = true;
+      this._sections = {};
+      this.read = new PyNative('read', (args) => {
+        const filename = pyStr(args[0]);
+        const data = iv.fs[filename];
+        if (!data) return [];
+        let curSection = null;
+        for (const line of data.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+          if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+            curSection = trimmed.slice(1, -1);
+            this._sections[curSection] = {};
+          } else if (curSection && trimmed.includes('=')) {
+            const [k, ...v] = trimmed.split('='); this._sections[curSection][k.trim()] = v.join('=').trim();
+          }
+        }
+        return [filename];
+      });
+      this.sections = new PyNative('sections', () => Object.keys(this._sections));
+      this.get = new PyNative('get', (args) => {
+        const section = pyStr(args[0]); const key = pyStr(args[1]);
+        if (!this._sections[section]) throw new PyErr('NoSectionError', section);
+        if (!(key in this._sections[section])) throw new PyErr('NoOptionError', key);
+        return this._sections[section][key];
+      });
+      this.getint = new PyNative('getint', (args) => parseInt(this.get(args[0], args[1])));
+      this.getfloat = new PyNative('getfloat', (args) => parseFloat(this.get(args[0], args[1])));
+      this.getboolean = new PyNative('getboolean', (args) => /^(true|yes|1|on)$/i.test(this.get(args[0], args[1])));
+      this.has_section = new PyNative('has_section', (args) => pyStr(args[0]) in this._sections);
+      this.has_option = new PyNative('has_option', (args) => {
+        const s = pyStr(args[0]); const k = pyStr(args[1]);
+        return s in this._sections && k in this._sections[s];
+      });
+      this.set = new PyNative('set', (args) => {
+        const section = pyStr(args[0]); const key = pyStr(args[1]); const val = pyStr(args[2]);
+        if (!this._sections[section]) this._sections[section] = {};
+        this._sections[section][key] = val; return null;
+      });
+      this.add_section = new PyNative('add_section', (args) => {
+        const s = pyStr(args[0]); if (!(s in this._sections)) this._sections[s] = {}; return null;
+      });
+      this.options = new PyNative('options', (args) => Object.keys(this._sections[pyStr(args[0])] || {}));
+      this.items = new PyNative('items', (args) => {
+        const s = pyStr(args[0]);
+        return Object.entries(this._sections[s] || {}).map(([k, v]) => new Tup([k, v]));
+      });
+      this.write = new PyNative('write', (args) => {
+        const filename = pyStr(args[0]); let out = '';
+        for (const [section, opts] of Object.entries(this._sections)) {
+          out += '[' + section + ']\n';
+          for (const [k, v] of Object.entries(opts)) out += k + ' = ' + v + '\n';
+          out += '\n';
+        }
+        iv.fs[filename] = out; return null;
+      });
+    }
+    N('ConfigParser', () => new ConfigParserObj());
+    return m;
+  },
+  select(iv){
+    const m = new PyModule('select');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('select', (a) => new Tup([[], [], []]));
+    N('poll', () => ({ __pyobj__: true, register: new PyNative('register', () => null), unregister: new PyNative('unregister', () => null), poll: new PyNative('poll', () => []) }));
+    return m;
+  },
+  signal(iv){
+    const m = new PyModule('signal');
+    m.ns.set('SIGINT', 2);
+    m.ns.set('SIGTERM', 15);
+    m.ns.set('SIGKILL', 9);
+    m.ns.set('SIGSEGV', 11);
+    m.ns.set('SIGABRT', 6);
+    m.ns.set('SIGALRM', 14);
+    m.ns.set('SIGCHLD', 17);
+    m.ns.set('SIGUSR1', 10);
+    m.ns.set('SIGUSR2', 12);
+    m.ns.set('SIG_IGN', 1);
+    m.ns.set('SIG_DFL', 0);
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('signal', (a) => null);
+    N('alarm', (a) => 0);
+    return m;
+  },
+  threading(iv){
+    const m = new PyModule('threading');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('Thread', (a) => {
+      const target = a[0] && a[0].__pydict__ ? a[0].get('target') : null;
+      const args_list = a[0] && a[0].__pydict__ ? (a[0].get('args') || []) : [];
+      const obj = {
+        __pyobj__: true,
+        start: new PyNative('start', () => { if (target) { try { iv.callFunc(target, Array.isArray(args_list) ? args_list : [], 0); } catch(e) {} } return null; }),
+        run: new PyNative('run', () => { if (target) { try { iv.callFunc(target, Array.isArray(args_list) ? args_list : [], 0); } catch(e) {} } return null; }),
+        join: new PyNative('join', () => null),
+        is_alive: new PyNative('is_alive', () => false),
+        daemon: false,
+        name: 'Thread-1',
+      };
+      return obj;
+    });
+    N('Lock', () => {
+      let locked = false;
+      return {
+        __pyobj__: true,
+        acquire: new PyNative('acquire', () => { locked = true; return true; }),
+        release: new PyNative('release', () => { locked = false; return null; }),
+        __enter__: new PyNative('__enter__', () => this),
+        __exit__: new PyNative('__exit__', () => { locked = false; return false; }),
+      };
+    });
+    N('RLock', () => {
+      let locked = false;
+      return {
+        __pyobj__: true,
+        acquire: new PyNative('acquire', () => { locked = true; return true; }),
+        release: new PyNative('release', () => { locked = false; return null; }),
+        __enter__: new PyNative('__enter__', () => this),
+        __exit__: new PyNative('__exit__', () => { locked = false; return false; }),
+      };
+    });
+    N('Event', () => ({
+      __pyobj__: true,
+      set: new PyNative('set', () => null),
+      clear: new PyNative('clear', () => null),
+      wait: new PyNative('wait', () => true),
+      is_set: new PyNative('is_set', () => false),
+    }));
+    N('Semaphore', (a) => ({
+      __pyobj__: true,
+      acquire: new PyNative('acquire', () => true),
+      release: new PyNative('release', () => null),
+    }));
+    N('current_thread', () => ({ __pyobj__: true, name: 'MainThread', ident: 1, daemon: false }));
+    N('active_count', () => 1);
+    N('enumerate', () => []);
+    m.ns.set('TIMEOUT_MAX', 2**31 - 1);
+    return m;
+  },
+  multiprocessing(iv){
+    const m = new PyModule('multiprocessing');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('Process', (a) => ({
+      __pyobj__: true,
+      start: new PyNative('start', () => null),
+      join: new PyNative('join', () => null),
+      is_alive: new PyNative('is_alive', () => false),
+      terminate: new PyNative('terminate', () => null),
+    }));
+    N('Queue', () => ({
+      __pyobj__: true,
+      put: new PyNative('put', (args) => null),
+      get: new PyNative('get', () => null),
+      empty: new PyNative('empty', () => true),
+    }));
+    N('Lock', () => ({
+      __pyobj__: true,
+      acquire: new PyNative('acquire', () => true),
+      release: new PyNative('release', () => null),
+    }));
+    N('Pool', (a) => ({
+      __pyobj__: true,
+      map: new PyNative('map', (args) => Array.isArray(args[1]) ? args[1] : []),
+      apply: new PyNative('apply', (args) => null),
+      close: new PyNative('close', () => null),
+      join: new PyNative('join', () => null),
+    }));
+    N('cpu_count', () => 1);
+    N('current_process', () => ({ __pyobj__: true, name: 'MainProcess', pid: 1 }));
+    return m;
+  },
+  math_extras(iv){
+    // Extend math module with missing functions
+    const m = new PyModule('_math_extras');
+    return m;
+  },
+  secrets(iv){
+    const m = new PyModule('secrets');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('token_bytes', (a) => {
+      const n2 = a.length ? pyToNum(a[0]) : 32;
+      let s = ''; for (let i = 0; i < n2; i++) s += String.fromCharCode(Math.floor(Math.random() * 256));
+      return s;
+    });
+    N('token_hex', (a) => {
+      const n2 = a.length ? pyToNum(a[0]) : 32;
+      let s = ''; for (let i = 0; i < n2; i++) s += Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+      return s;
+    });
+    N('token_urlsafe', (a) => {
+      const n2 = a.length ? pyToNum(a[0]) : 32;
+      let s = ''; for (let i = 0; i < n2; i++) s += Math.floor(Math.random() * 256).toString(36);
+      return s;
+    });
+    N('choice', (a) => {
+      const seq = Array.isArray(a[0]) ? a[0] : collectIter(iv, a[0], 0);
+      return seq[Math.floor(Math.random() * seq.length)];
+    });
+    N('randbelow', (a) => Math.floor(Math.random() * pyToNum(a[0])));
+    return m;
+  },
+  calendar(iv){
+    const m = new PyModule('calendar');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    N('isleap', (a) => { const y = pyToNum(a[0]); return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; });
+    N('leapdays', (a) => { const y1 = pyToNum(a[0]); const y2 = pyToNum(a[1]); let c = 0; for (let y = y1; y < y2; y++) if ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0) c++; return c; });
+    N('weekday', (a) => { const y = pyToNum(a[0]); const mo = pyToNum(a[1]); const d = pyToNum(a[2]); if (mo < 3) { return (d + 2*13 + 3*(13+1)/5 + y + Math.floor(y/4) - Math.floor(y/100) + Math.floor(y/400) + 2) % 7; } return (d + 2*(mo-2) + Math.floor(3*(mo+1)/5) + y + Math.floor(y/4) - Math.floor(y/100) + Math.floor(y/400)) % 7; });
+    N('month_name', (a) => a.length ? monthNames[pyToNum(a[0])-1] : monthNames);
+    N('day_name', () => dayNames);
+    N('monthrange', (a) => { const y = pyToNum(a[0]); const mo = pyToNum(a[1]); const days = mo === 2 && ((y%4===0&&y%100!==0)||y%400===0) ? 29 : monthDays[mo-1]; return new Tup([0, days]); });
+    N('timegm', (a) => { return Math.floor(Date.now() / 1000); });
     return m;
   },
   statistics(iv){

@@ -3060,11 +3060,11 @@ class Interp {
       } catch(e2){ /* 父模块不存在则按未找到报错 */ }
     }
     // 5) 报错: 区分可 pip 安装的第三方包 / 内置清单
-    let hint = " (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics heapq zipfile io csv base64 struct types copy shutil pathlib uuid textwrap pprint decimal fractions enum glob fnmatch platform traceback logging argparse bisect array queue socket subprocess urllib xml configparser select signal threading multiprocessing secrets calendar)";
+    let hint = " (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics heapq zipfile io csv base64 struct types copy shutil pathlib uuid textwrap pprint decimal fractions enum glob fnmatch platform traceback logging argparse bisect array queue socket subprocess urllib xml configparser select signal threading multiprocessing secrets calendar hmac ast http)";
     if(vpi[name]) hint = " — 可用第三方包, 请先运行: import pip; pip.install('" + name + "')";
     else {
       const names2 = Object.keys(vpi);
-      if(names2.length) hint = " (可用第三方包: " + names2.join(', ') + " — import pip; pip.install('<名>'); 内置: math random json hashlib string time datetime re itertools collections functools os sys statistics heapq zipfile io csv base64 struct types copy shutil pathlib uuid textwrap pprint decimal fractions enum glob fnmatch platform traceback logging argparse bisect array queue socket subprocess urllib xml configparser select signal threading multiprocessing secrets calendar)";
+      if(names2.length) hint = " (可用第三方包: " + names2.join(', ') + " — import pip; pip.install('<名>'); 内置: math random json hashlib string time datetime re itertools collections functools os sys statistics heapq zipfile io csv base64 struct types copy shutil pathlib uuid textwrap pprint decimal fractions enum glob fnmatch platform traceback logging argparse bisect array queue socket subprocess urllib xml configparser select signal threading multiprocessing secrets calendar hmac ast http)";
     }
     throw new PyErr('ModuleNotFoundError', "No module named '" + name + "'" + hint);
   }
@@ -4673,6 +4673,56 @@ function installBuiltins(iv, env){
   });
   B('super', () => ({__super: true, cls: iv.curClass || null, inst: iv.curSelf || null}));
   B('open', (args, kw) => pyOpen(iv, args, kw));
+  B('__import__', (args) => { return iv.importModule(pyStr(args[0]), 0); });
+  B('exec', (args) => {
+    const code = pyStr(args[0]);
+    const globals = args.length > 1 && args[1] && args[1].__pydict__ ? args[1] : null;
+    // Parse and exec the code in current or provided globals
+    try {
+      const tokens = iv.tokenize(code);
+      const ast = iv.parse(tokens);
+      const env = globals ? new GEnv(iv.modEnv) : (iv.curEnv || iv.modEnv);
+      // If globals dict provided, inject its items into env
+      if (globals) {
+        for (const [k, v] of globals.v) env.v.set(hashKey(k), [k, v]);
+      }
+      for (const s of ast) iv.exec(s, env);
+      // Sync env back to globals dict
+      if (globals) {
+        for (const [k, v] of env.v) globals.m.set(hashKey(k), [k, v]);
+      }
+    } catch(e) { if (e instanceof PyErr) throw e; throw new PyErr('RuntimeError', String(e.message || e)); }
+    return null;
+  });
+  B('eval', (args) => {
+    const code = pyStr(args[0]);
+    try {
+      const tokens = iv.tokenize(code);
+      const ast = iv.parse(tokens);
+      if (ast.length === 1 && ast[0].type === 'expr') {
+        return iv.evalExpr(ast[0].value, iv.curEnv || iv.modEnv);
+      }
+      // Multi-statement: exec it
+      for (const s of ast) iv.exec(s, iv.curEnv || iv.modEnv);
+      return null;
+    } catch(e) { if (e instanceof PyErr) throw e; throw new PyErr('RuntimeError', String(e.message || e)); }
+  });
+  B('compile', (args) => {
+    // Return a dummy object that exec/eval can handle
+    const code = pyStr(args[0]);
+    try {
+      const tokens = iv.tokenize(code);
+      const ast = iv.parse(tokens);
+      return { __compiled__: true, ast: ast, code: code };
+    } catch(e) { throw new PyErr('SyntaxError', String(e.message || e)); }
+  });
+  B('vars', (args) => {
+    const d = new PyDict();
+    const scope = args.length ? (args[0] && args[0].__pydict__ ? args[0] : iv.curEnv || iv.modEnv) : (iv.curEnv || iv.modEnv);
+    if (scope.__pydict__) { return scope; }
+    for (const [k, v] of scope.v) d.m.set(hashKey(k), [k, v]);
+    return d;
+  });
   B('exit', (args) => { const c = args.length ? pyToNum(args[0]) : 0; const e = new PyErr('SystemExit', String(c)); e.val = c; throw e; });
   B('quit', (args) => { const c = args.length ? pyToNum(args[0]) : 0; const e = new PyErr('SystemExit', String(c)); e.val = c; throw e; });
   B('bytes', (args) => {
@@ -4762,7 +4812,13 @@ function pyOpen(iv, args, kw){
   const path = pyStr(args[0]);
   const mode = args.length > 1 ? pyStr(args[1]) : 'r';
   if(!/^[rwax+bt]*$/.test(mode)) throw new PyErr('ValueError', 'invalid mode: ' + mode);
-  const exists = iv.fs.hasOwnProperty(path);
+  // Check iv.fs first, then fall back to globalThis.__editorFiles (editor workspace files)
+  const editorFiles = globalThis.__editorFiles || {};
+  const exists = iv.fs.hasOwnProperty(path) || editorFiles.hasOwnProperty(path);
+  // If file only in editor files, copy it into iv.fs so read/write works
+  if (!iv.fs.hasOwnProperty(path) && editorFiles.hasOwnProperty(path)) {
+    iv.fs[path] = editorFiles[path];
+  }
   if(mode.startsWith('r') && !exists && !(mode.includes('+'))){
     throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + path + "'");
   }
@@ -7516,6 +7572,205 @@ globalThis.__pyModules = {
     N('day_name', () => dayNames);
     N('monthrange', (a) => { const y = pyToNum(a[0]); const mo = pyToNum(a[1]); const days = mo === 2 && ((y%4===0&&y%100!==0)||y%400===0) ? 29 : monthDays[mo-1]; return new Tup([0, days]); });
     N('timegm', (a) => { return Math.floor(Date.now() / 1000); });
+    return m;
+  },
+  hmac(iv){
+    const m = new PyModule('hmac');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    function hmacDigest(key, msg, algo) {
+      // Simple HMAC using hashlib
+      const blockSize = 64;
+      let k = key;
+      if (k.length > blockSize) {
+        const h = algo(k);
+        k = h;
+      }
+      while (k.length < blockSize) k += '\x00';
+      const oKeyPad = ''; const iKeyPad = '';
+      let okp = '', ikp = '';
+      for (let i = 0; i < blockSize; i++) {
+        okp += String.fromCharCode(k.charCodeAt(i) ^ 0x5c);
+        ikp += String.fromCharCode(k.charCodeAt(i) ^ 0x36);
+      }
+      const inner = algo(ikp + msg);
+      return algo(okp + inner);
+    }
+    N('new', (a) => {
+      const key = pyStr(a[0]);
+      const digestmod = a.length > 1 ? pyStr(a[1]) : 'sha256';
+      let msg = '';
+      const obj = {
+        __pyobj__: true,
+        update: new PyNative('update', (args) => { msg += pyStr(args[0]); return null; }),
+        digest: new PyNative('digest', () => {
+          const hashFn = globalThis.__samHash ? globalThis.__samHash[digestmod] : null;
+          if (!hashFn) throw new PyErr('ValueError', 'unsupported hash type: ' + digestmod);
+          return hmacDigest(key, msg, hashFn);
+        }),
+        hexdigest: new PyNative('hexdigest', () => {
+          const hashFn = globalThis.__samHash ? globalThis.__samHash[digestmod] : null;
+          if (!hashFn) throw new PyErr('ValueError', 'unsupported hash type: ' + digestmod);
+          const raw = hmacDigest(key, msg, hashFn);
+          let hex = '';
+          for (let i = 0; i < raw.length; i++) hex += raw.charCodeAt(i).toString(16).padStart(2, '0');
+          return hex;
+        }),
+        copy: new PyNative('copy', () => { const c = Object.create(obj); c.__pyobj__ = true; return c; }),
+      };
+      return obj;
+    });
+    N('compare_digest', (a) => {
+      const x = pyStr(a[0]); const y = pyStr(a[1]);
+      if (x.length !== y.length) return false;
+      let r = 0;
+      for (let i = 0; i < x.length; i++) r |= x.charCodeAt(i) ^ y.charCodeAt(i);
+      return r === 0;
+    });
+    N('digest', (a) => {
+      const key = pyStr(a[0]); const msg = pyStr(a[1]);
+      const digestmod = a.length > 2 ? pyStr(a[2]) : 'sha256';
+      const hashFn = globalThis.__samHash ? globalThis.__samHash[digestmod] : null;
+      if (!hashFn) throw new PyErr('ValueError', 'unsupported hash type: ' + digestmod);
+      return hmacDigest(key, msg, hashFn);
+    });
+    return m;
+  },
+  ast(iv){
+    const m = new PyModule('ast');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('parse', (a) => {
+      const code = pyStr(a[0]);
+      try {
+        const tokens = iv.tokenize(code);
+        const tree = iv.parse(tokens);
+        return { __pyobj__: true, body: tree, _type: 'Module' };
+      } catch(e) { throw new PyErr('SyntaxError', String(e.message || e)); }
+    });
+    N('dump', (a) => {
+      const node = a[0];
+      if (node && node.__pyobj__) return JSON.stringify(node.body || node, null, 2);
+      return pyStr(node);
+    });
+    N('walk', (a) => {
+      const node = a[0];
+      const result = [];
+      function walk(n) { if (!n) return; result.push(n); if (n.body && Array.isArray(n.body)) for (const c of n.body) walk(c); }
+      walk(node);
+      return result;
+    });
+    N('literal_eval', (a) => {
+      const s = pyStr(a[0]).trim();
+      try { return JSON.parse(s); } catch(e) {
+        // Try Python-style
+        try { return iv.evalExpr(iv.parse(iv.tokenize(s))[0].value, iv.modEnv); } catch(e2) {
+          throw new PyErr('ValueError', 'malformed node or string: ' + s.slice(0, 50));
+        }
+      }
+    });
+    // AST node type constants
+    m.ns.set('Module', {__pytype__: true, __name__: 'Module'});
+    m.ns.set('FunctionDef', {__pytype__: true, __name__: 'FunctionDef'});
+    m.ns.set('ClassDef', {__pytype__: true, __name__: 'ClassDef'});
+    m.ns.set('Return', {__pytype__: true, __name__: 'Return'});
+    m.ns.set('Assign', {__pytype__: true, __name__: 'Assign'});
+    m.ns.set('If', {__pytype__: true, __name__: 'If'});
+    m.ns.set('For', {__pytype__: true, __name__: 'For'});
+    m.ns.set('While', {__pytype__: true, __name__: 'While'});
+    m.ns.set('Expr', {__pytype__: true, __name__: 'Expr'});
+    m.ns.set('Call', {__pytype__: true, __name__: 'Call'});
+    m.ns.set('Name', {__pytype__: true, __name__: 'Name'});
+    m.ns.set('Constant', {__pytype__: true, __name__: 'Constant'});
+    m.ns.set('List', {__pytype__: true, __name__: 'List'});
+    m.ns.set('Dict', {__pytype__: true, __name__: 'Dict'});
+    m.ns.set('Tuple', {__pytype__: true, __name__: 'Tuple'});
+    m.ns.set('BinOp', {__pytype__: true, __name__: 'BinOp'});
+    m.ns.set('Compare', {__pytype__: true, __name__: 'Compare'});
+    m.ns.set('Import', {__pytype__: true, __name__: 'Import'});
+    m.ns.set('ImportFrom', {__pytype__: true, __name__: 'ImportFrom'});
+    return m;
+  },
+  http(iv){
+    const m = new PyModule('http');
+    m.ns.set('HTTPStatus', {
+      __pyobj__: true,
+      OK: 200, NOT_FOUND: 404, BAD_REQUEST: 400, INTERNAL_SERVER_ERROR: 500,
+      FORBIDDEN: 403, UNAUTHORIZED: 401, MOVED_PERMANENTLY: 301, FOUND: 302,
+      NOT_MODIFIED: 304, BAD_GATEWAY: 502, SERVICE_UNAVAILABLE: 503,
+    });
+    // http.server submodule
+    const serverMod = new PyModule('server');
+    const NS = (n, f) => serverMod.ns.set(n, new PyNative(n, f));
+    NS('HTTPServer', (a) => {
+      const addr = a.length ? pyStr(a[0]) : '0.0.0.0:8080';
+      const handler = a.length > 1 ? a[1] : null;
+      return {
+        __pyobj__: true,
+        serve_forever: new PyNative('serve_forever', () => {
+          throw new PyErr('RuntimeError', 'http.server: SamJS 环境不支持真实 HTTP 服务器, 请使用 run_code 启动 HTTP 服务');
+        }),
+        shutdown: new PyNative('shutdown', () => null),
+        socketserver: addr,
+      };
+    });
+    NS('BaseHTTPRequestHandler', () => ({
+      __pyobj__: true,
+      do_GET: new PyNative('do_GET', () => null),
+      do_POST: new PyNative('do_POST', () => null),
+      send_response: new PyNative('send_response', () => null),
+      send_header: new PyNative('send_header', () => null),
+      end_headers: new PyNative('end_headers', () => null),
+      wfile: { __pyobj__: true, write: new PyNative('write', () => null) },
+      rfile: { __pyobj__: true, read: new PyNative('read', () => '') },
+      path: '/',
+      command: 'GET',
+      headers: {},
+    }));
+    NS('SimpleHTTPRequestHandler', () => ({
+      __pyobj__: true,
+      do_GET: new PyNative('do_GET', () => null),
+    }));
+    m.ns.set('server', serverMod);
+    // http.client submodule
+    const clientMod = new PyModule('client');
+    const NC = (n, f) => clientMod.ns.set(n, new PyNative(n, f));
+    NC('HTTPConnection', (a) => {
+      const host = pyStr(a[0]);
+      const port = a.length > 1 ? pyToNum(a[1]) : 80;
+      return {
+        __pyobj__: true,
+        request: new PyNative('request', () => { throw new PyErr('NotImplementedError', 'http.client: SamJS 环境不支持网络连接, 请使用 http 工具'); }),
+        getresponse: new PyNative('getresponse', () => { throw new PyErr('NotImplementedError', 'http.client: not supported'); }),
+        close: new PyNative('close', () => null),
+      };
+    });
+    NC('HTTPSConnection', (a) => ({
+      __pyobj__: true,
+      request: new PyNative('request', () => { throw new PyErr('NotImplementedError', 'http.client: not supported'); }),
+      getresponse: new PyNative('getresponse', () => { throw new PyErr('NotImplementedError', 'http.client: not supported'); }),
+      close: new PyNative('close', () => null),
+    }));
+    m.ns.set('client', clientMod);
+    // http.cookies submodule
+    const cookiesMod = new PyModule('cookies');
+    const NK = (n, f) => cookiesMod.ns.set(n, new PyNative(n, f));
+    NK('SimpleCookie', (a) => {
+      const jar = {};
+      const obj = {
+        __pyobj__: true,
+        __setitem__: new PyNative('__setitem__', (args) => { jar[pyStr(args[0])] = pyStr(args[1]); return null; }),
+        __getitem__: new PyNative('__getitem__', (args) => jar[pyStr(args[0])] || null),
+        output: new PyNative('output', () => Object.entries(jar).map(([k,v]) => 'Set-Cookie: ' + k + '=' + v).join('\r\n')),
+        load: new PyNative('load', (args) => {
+          const raw = pyStr(args[0]);
+          for (const pair of raw.split(';')) { const [k, ...v] = pair.trim().split('='); if (k) jar[k] = v.join('='); }
+          return null;
+        }),
+        keys: () => Object.keys(jar),
+        values: () => Object.values(jar),
+      };
+      return obj;
+    });
+    m.ns.set('cookies', cookiesMod);
     return m;
   },
   statistics(iv){

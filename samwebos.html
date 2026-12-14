@@ -2607,6 +2607,7 @@ function setAttr(obj, name, val, iv){
 
 /* ---------------- 序列化输出 ---------------- */
 function pyRepr(v, depth){
+  if(v && v.__pyerr){ const tn = typeof v.type === 'string' ? v.type : (v.type && v.type.name) || 'Exception'; return tn + '(' + JSON.stringify(v.msg || '') + ')'; }
   depth = depth || 0;
   if(v && v.__pyerr) return '<' + (typeof v.type === 'string' ? v.type : (v.type && v.type.name) || 'Exception') + ' object>';
   if(v === null || v === undefined) return 'None';
@@ -2652,7 +2653,7 @@ function pyRepr(v, depth){
   return String(v);
 }
 function pyStr(v){
-  if(v && v.__pyerr) return v.msg || (typeof v.type === 'string' ? v.type : (v.type && v.type.name) || 'Exception');
+  if(v && v.__pyerr) return v.msg || '';
   if(v && v.__pyinst){
     // 异常实例: str(e) → args[0] (若无自定义 __str__)
     if(!lookupClass(v.cls, '__str__') && globalThis.__pyIsExcChain && globalThis.__pyIsExcChain(v.cls)){
@@ -2852,7 +2853,20 @@ class Interp {
             if(e instanceof PyErr){
               for(const ex of st.excepts){
                 if(!ex.type || this.excMatch(e, this.eval(ex.type, env))){
-                  if(ex.name) env.setLocal(ex.name, e.val !== undefined ? e.val : e);
+                  if(ex.name){
+                  let boundVal = e.val !== undefined ? e.val : e;
+                  // If e.val is undefined, create a PyInstance from the exception class
+                  if(e.val === undefined && typeof e.type === 'string'){
+                    const excCls = globalThis.__pyExcClasses && globalThis.__pyExcClasses[e.type] ? globalThis.__pyExcClasses[e.type] : null;
+                    if(excCls){
+                      const inst = new PyInstance(excCls);
+                      inst.attrs.set('args', [e.msg || '']);
+                      inst.attrs.set('message', e.msg || '');
+                      boundVal = inst;
+                    }
+                  }
+                  env.setLocal(ex.name, boundVal);
+                }
                   this.currentErr = e;
                   this.execBlock(ex.body, env);
                   this.currentErr = null;
@@ -3307,6 +3321,7 @@ class Interp {
       const im = lookupClass(v.cls, '__iter__');
       if(im){
         const raw = callValue(getAttr(v, '__iter__', this), [], {}, line);   // getAttr 自动绑 PyNative self (bindMethod 不绑)
+        if(raw && typeof raw.next === 'function' && !raw.__pyinst) return raw;
         if(raw && raw.__pyinst){
           const nx = lookupClass(raw.cls, '__next__');
           if(nx) return {next(){
@@ -4085,8 +4100,12 @@ function builtinAttr(obj, name, iv){
   const N = (fn) => new PyNative(name, fn);
   const call = (f, args) => callValue(f, args, {}, 0);
   if(obj && obj.__pyerr){
-    if(name === 'args') return new Tup([obj.msg || '']);
+    if(name === 'args') return new Tup(obj._excArgs || [obj.msg || '']);
     if(name === '__str__') return N(() => obj.msg || '');
+    if(name === '__repr__') return N(() => {
+      const tname = typeof obj.type === 'string' ? obj.type : (obj.type && obj.type.name) || 'Exception';
+      return tname + '(' + JSON.stringify(obj.msg || '') + ')';
+    });
     if(name === 'message') return obj.msg || '';
   }
   if(obj && obj.__pyfile){
@@ -4741,10 +4760,13 @@ function installBuiltins(iv, env){
     if(BUILTIN_TYPE_FOR[tn2]) return BUILTIN_TYPE_FOR[tn2];
     return T_OBJECT;
   });
-  // 内建异常类对象
+  // 内建异常类对象 — two-pass: create all, then link bases
+  const _excClasses = {};
+  globalThis.__pyExcClasses = _excClasses;
   for(const name of Object.keys(EXC_PARENTS).concat(['Exception','BaseException'])){
     const c = new PyClass(name, null);
     c.builtinExc = true;
+    _excClasses[name] = c;
     const mk = (cls) => (args) => {
       const self = args[0]; // 绑定的实例
       self.attrs.set('args', args.slice(1));
@@ -4753,6 +4775,15 @@ function installBuiltins(iv, env){
     };
     c.ns.set('__init__', new PyNative(name, mk(c)));
     E(name, c);
+  }
+  // Second pass: link .base for inheritance chain
+  for(const name of Object.keys(_excClasses)){
+    const parents = EXC_PARENTS[name] || [];
+    if(parents.length > 0 && _excClasses[parents[0]]){
+      _excClasses[name].base = _excClasses[parents[0]];
+    } else if(name === 'Exception'){
+      _excClasses[name].base = _excClasses['BaseException'] || null;
+    }
   }
   // 类型名
   for(const [nm, t] of Object.entries(BUILTIN_TYPE_FOR)){

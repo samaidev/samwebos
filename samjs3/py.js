@@ -1031,12 +1031,26 @@ function parsePy(toks){
   }
 
   globalThis.__pyParseExprSnippet = parseExprSnippet;
-  globalThis.__pyStrToBytes = strToBytes;
   skipNew();
   const prog = parseProgram();
   return prog;
 }
 
+// [fix] strToBytes 导出修正：原导出语句误置于 parsePy 函数体内（死代码），
+// 第 2/3 部分解构 globalThis.__pyStrToBytes 得 undefined——hashlib 等
+// bytes 路径受影响。此处顶层独立实现 UTF-8 编码（与 parsePy 内部版本逐字节一致）。
+globalThis.__pyStrToBytes = function strToBytes(s){
+  const b = [];
+  for(let i = 0; i < s.length; i++){
+    const cp = s.codePointAt(i);
+    if(cp > 0xffff) i++;
+    if(cp < 0x80) b.push(cp);
+    else if(cp < 0x800){ b.push(0xc0 | (cp >> 6), 0x80 | (cp & 63)); }
+    else if(cp < 0x10000){ b.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)); }
+    else { b.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)); }
+  }
+  return b;
+};
 globalThis.__pyLex = lexPy;
 globalThis.__pyParseRaw = parsePy; // 裸 token 解析器(引擎内部用)
 globalThis.__pyParse = (src) => parsePy(lexPy(src)); // 字符串便捷入口(测试用)
@@ -1909,6 +1923,12 @@ class Interp {
       let i = 0;
       return {next(){ if(i >= v.b.length) throw new StopIt(); return v.b[i++]; }};
     }
+    // [fix] deque 可迭代：iterOf 缺 __deque 分支导致 list(d)/for x in d
+    // 抛 TypeError: 'deque' object is not iterable
+    if(v && v.__deque){
+      let i = 0;
+      return {next(){ if(i >= v.a.length) throw new StopIt(); return v.a[i++]; }};
+    }
     if(v && v.__pyinst){
       const im = lookupClass(v.cls, '__iter__');
       if(im){
@@ -2600,6 +2620,9 @@ const PARENT_OF = {};
 {
   PARENT_OF['BaseException'] = null;
   PARENT_OF['Exception'] = 'BaseException';
+  // [fix] json.loads 抛字符串型 PyErr('JSONDecodeError')——except ValueError
+  // 匹配走 PARENT_OF 链，需登记父类（CPython: JSONDecodeError ⊂ ValueError）
+  PARENT_OF['JSONDecodeError'] = 'ValueError';
   for(const parent of Object.keys(EXC_PARENTS)){
     for(const child of EXC_PARENTS[parent]) if(PARENT_OF[child] === undefined) PARENT_OF[child] = parent;
   }
@@ -3551,6 +3574,28 @@ globalThis.__pyModules = {
     return m;
   },
   json(iv){
+    // [fix] jsonParse：上游 json.loads/load 引用了未定义的 jsonParse
+    // （ReferenceError 引擎内部错误）。JSON.parse 一次 + JS→Python 值转换
+    // （对象→PyDict、数组→列表；字符串值原样保留，不再递归 parse）。
+    const jsonToPy = (j) => {
+      if(j === null || j === undefined) return null;
+      if(typeof j === 'boolean' || typeof j === 'number' || typeof j === 'string') return j;
+      if(Array.isArray(j)) return j.map(x => jsonToPy(x));
+      if(typeof j === 'object'){
+        const D = new PyDict();
+        // 引擎约定：m.set(hashKey(k), [k, v])
+        for(const k of Object.keys(j)) D.m.set(hashKey(k), [k, jsonToPy(j[k])]);
+        return D;
+      }
+      return null;
+    };
+    const jsonParse = (txt) => {
+      let j;
+      try { j = JSON.parse(String(txt)); } catch(e){
+        throw new PyErr('JSONDecodeError', 'Invalid JSON: ' + String(e.message).slice(0, 80));
+      }
+      return jsonToPy(j);
+    };
     const m = new PyModule('json');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
     function dumps(v, indent, level, sortK, ensureAscii){
@@ -3600,7 +3645,8 @@ globalThis.__pyModules = {
     });
     N('loads', (a) => jsonParse(pyStr(a[0])));
     N('load', (a) => jsonParse(a[0].data || iv.fs[a[0].path] || ''));
-    m.ns.set('JSONDecodeError', (() => { const c = new PyClass('JSONDecodeError', null); c.builtinExc = true; return c; })());
+    // [fix] JSONDecodeError ⊂ ValueError（CPython 语义）：base 接 ValueError
+    m.ns.set('JSONDecodeError', (() => { const c = new PyClass('JSONDecodeError', BUILTIN_TYPE_FOR['ValueError'] || null); c.builtinExc = true; return c; })());
     return m;
   },
   hashlib(iv){

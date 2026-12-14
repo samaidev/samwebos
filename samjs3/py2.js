@@ -855,6 +855,12 @@ class Interp {
       let i = 0;
       return {next(){ if(i >= v.b.length) throw new StopIt(); return v.b[i++]; }};
     }
+    // [fix] deque 可迭代：iterOf 缺 __deque 分支导致 list(d)/for x in d
+    // 抛 TypeError: 'deque' object is not iterable
+    if(v && v.__deque){
+      let i = 0;
+      return {next(){ if(i >= v.a.length) throw new StopIt(); return v.a[i++]; }};
+    }
     if(v && v.__pyinst){
       const im = lookupClass(v.cls, '__iter__');
       if(im){

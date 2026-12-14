@@ -2686,6 +2686,8 @@ class Interp {
     this.replMode = !!o.repl;
     this.session = o.session || null;
     this.depth = 0;
+    this.tb = [];
+    this.curLine = 0;
     this.currentErr = null;
     this.modCache = new Map();
     this.modEnv = null;
@@ -2752,7 +2754,8 @@ class Interp {
     if(e instanceof PyErr){
       let tn = typeof e.type === 'string' ? e.type : (e.type && e.type.name) || 'Exception';
       let lines = 'Traceback (most recent call last):\n';
-      for(const fr of e.tb) lines += '  File "' + (fr.file || '<string>') + '", line ' + fr.line + (fr.func ? ', in ' + fr.func : '') + '\n';
+      if(!e.tb || e.tb.length === 0) e.tb = [{file:'<string>', line: e.line || this.curLine || 1}];
+      for(const fr of e.tb) lines += '  File "' + (fr.file || '<string>') + '", line ' + (fr.line || this.curLine || 1) + (fr.func ? ', in ' + fr.func : '') + '\n';
       lines += tn + ': ' + (e.msg || '') + '\n';
       return {ok: false, code: 1, error: lines, written: this.fsTouched};
     }
@@ -2761,6 +2764,7 @@ class Interp {
 
   /* --- 语句执行 --- */
   exec(st, env){
+    if(st.line) this.curLine = st.line;
     switch(st.t){
       case 'yield': {
         const yv = st.e ? this.eval(st.e, env) : null;
@@ -3809,7 +3813,7 @@ function callValue(f, args, kw, line){
     const iv = f.iv;
     if(iv.depth > 850) throw new PyErr('RecursionError', 'maximum recursion depth exceeded');
     iv.depth++;
-    if(line && iv.tb) iv.tb.push(line);
+    if(iv.tb) iv.tb.push({file:'<string>', func:f.name || '<module>', line:(f.line || line || 0)});
     const fenv = new Env(f.env);
     const params = f.params;
     let pi = 0;
@@ -3857,11 +3861,12 @@ function callValue(f, args, kw, line){
         return null;
       } catch(e2){
         if(e2 instanceof RetS) return e2.v;
+        if(e2 instanceof PyErr && (!e2.tb || e2.tb.length === 0)) e2.tb = iv.tb.slice();
         throw e2;
       }
     } finally {
       iv.depth--;
-      if(line && iv.tb) iv.tb.pop();
+      if(iv.tb) iv.tb.pop();
     }
   }
   if(f && f.__native) return f.fn(args, kw);
@@ -4777,6 +4782,8 @@ function installBuiltins(iv, env){
     E(name, c);
   }
   // Second pass: link .base for inheritance chain
+  // CPython 层级修正: ModuleNotFoundError → ImportError → Exception
+  if(_excClasses['ModuleNotFoundError'] && _excClasses['ImportError']) EXC_PARENTS['ModuleNotFoundError'] = ['ImportError'];
   for(const name of Object.keys(_excClasses)){
     const parents = EXC_PARENTS[name] || [];
     if(parents.length > 0 && _excClasses[parents[0]]){
@@ -8250,8 +8257,12 @@ globalThis.Py = {
   loadModule(name, src){ if(!globalThis.__pyUserFiles) globalThis.__pyUserFiles = {}; globalThis.__pyUserFiles[String(name)] = String(src); return null; },
   packages(){ return Array.from(globalThis.__pyInstalled || new Set()); },
   run(o){
+    let _outBuf = '';
+    const origOut = o.out || (() => {});
+    o.out = (s) => { _outBuf += s; origOut(s); };
     const interp = new globalThis.__pyInterp(o);
     const r = interp.runTop(o.code, !!o.repl);
+    r.output = _outBuf;
     if(r.written && Object.keys(r.written).length) r.written = r.written;
     return r;
   },

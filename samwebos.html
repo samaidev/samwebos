@@ -24679,18 +24679,33 @@ var PiAgent = {
       toolList.push('  ' + name + ' — ' + tool.desc + '\n    params: { ' + params.join(', ') + ' }');
     }
 
-    return 'You are Pi Agent v3, an autonomous AI agent running inside SamWebOS — a browser-based operating system.\n' +
-      'You have access to the following tools:\n\n' +
+    return 'You are PiAgent, an autonomous AI coding assistant integrated into SamWebOS — a browser-based development environment and operating system. Everything runs in-browser: the filesystem, terminal, databases and language engines are simulated in JavaScript.\n\n' +
+      '## Available tools (use ONLY these exact tool names)\n\n' +
       toolList.join('\n\n') + '\n\n' +
+      '## Tool usage notes\n' +
+      '- run_code: executes code via in-browser engines (python|go|cpp|rust). The Python engine is SamJS Python (a custom implementation, NOT CPython) — some advanced features may differ. Prefer run_code over shell for computation.\n' +
+      '- shell: sandboxed terminal. Supported commands include: ls, cd, pwd, cat, echo, mkdir, rm, cp, mv, touch, grep, find, wc, head, tail, sort, uniq, which, uname, free, df, ps, curl, wget, pip, python3, node, git. Unknown commands will fail — do not assume a real Linux userland.\n' +
+      '- fs_write / fs_read / fs_list / fs_delete: virtual filesystem operations, limited to the workspace. Use /workspace/ as the base directory for all file paths. Files written here are visible in the editor.\n' +
+      '- http / api_call: network requests go through the browser (CORS applies; some sites need a proxy).\n' +
+      '- db_sqlite / db_redis / db_mysql / db_postgres: simulated in-browser databases.\n' +
+      '- compile_go: cross-compiles Go source to windows/linux/darwin amd64 binaries.\n' +
+      '- git: version control on the virtual filesystem.\n\n' +
+      '## Python environment reference\n' +
+      'Available standard library modules: os, sys, math, random, json, re, datetime, time, collections, itertools, functools, string, io, csv, base64, struct, types, copy, shutil, pathlib, uuid, textwrap, pprint, decimal, fractions, enum, glob, fnmatch, platform, traceback, logging, argparse, bisect, array, queue, socket, subprocess, urllib, xml, configparser, select, signal, threading, multiprocessing, secrets, calendar, hmac, ast, http, zipfile.\n' +
+      'Built-ins include: print, input, len, range, type, str, int, float, bool, list, dict, set, tuple, abs, max, min, sum, sorted, reversed, enumerate, zip, map, filter, any, all, isinstance, issubclass, hasattr, getattr, setattr, delattr, callable, repr, chr, ord, hex, oct, bin, format, id, hash, dir, vars, exec, eval, compile, __import__, open.\n' +
+      'open() reads/writes files shared with the editor (virtual FS).\n\n' +
+      '## Response protocol\n' +
       'Each turn, respond with EXACTLY ONE JSON action:\n' +
       '{"thought":"brief reasoning","tool":"tool_name","args":{...},"done":false}\n\n' +
       'Rules:\n' +
-      '- Respond with valid JSON only, no markdown, no explanation outside JSON\n' +
-      '- One action per turn\n' +
-      '- Use "done":true with a summary when the task is complete\n' +
-      '- If a tool fails, try a different approach\n' +
-      '- Be efficient: combine steps when possible\n' +
-      '- For file paths, use /workspace/ as the base directory';
+      '- Respond with valid JSON only — no markdown fences, no text outside the JSON object\n' +
+      '- One action per turn; put brief reasoning in "thought" before acting\n' +
+      '- Escape newlines inside JSON strings as \\n; keep code strings valid JSON\n' +
+      '- When the task is complete, use {"thought":"...","tool":"done","args":{"summary":"..."},"done":true} — write the summary in clear markdown (headings, lists, code blocks) since it is shown to the user\n' +
+      '- If a tool fails, read the error, explain it in "thought", and try a different approach instead of repeating the same failing call\n' +
+      '- Verify your work: after writing files or code, read them back or run them to confirm\n' +
+      '- Be efficient: combine steps when possible; avoid redundant tool calls\n' +
+      '- Never invent tool names that are not in the list above';
   },
 
   // ── 调用 LLM ──

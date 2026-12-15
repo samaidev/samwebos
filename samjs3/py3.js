@@ -130,6 +130,9 @@ const PARENT_OF = {};
 {
   PARENT_OF['BaseException'] = null;
   PARENT_OF['Exception'] = 'BaseException';
+  // [fix] json.loads 抛字符串型 PyErr('JSONDecodeError')——except ValueError
+  // 匹配走 PARENT_OF 链，需登记父类（CPython: JSONDecodeError ⊂ ValueError）
+  PARENT_OF['JSONDecodeError'] = 'ValueError';
   for(const parent of Object.keys(EXC_PARENTS)){
     for(const child of EXC_PARENTS[parent]) if(PARENT_OF[child] === undefined) PARENT_OF[child] = parent;
   }
@@ -1081,6 +1084,28 @@ globalThis.__pyModules = {
     return m;
   },
   json(iv){
+    // [fix] jsonParse：上游 json.loads/load 引用了未定义的 jsonParse
+    // （ReferenceError 引擎内部错误）。JSON.parse 一次 + JS→Python 值转换
+    // （对象→PyDict、数组→列表；字符串值原样保留，不再递归 parse）。
+    const jsonToPy = (j) => {
+      if(j === null || j === undefined) return null;
+      if(typeof j === 'boolean' || typeof j === 'number' || typeof j === 'string') return j;
+      if(Array.isArray(j)) return j.map(x => jsonToPy(x));
+      if(typeof j === 'object'){
+        const D = new PyDict();
+        // 引擎约定：m.set(hashKey(k), [k, v])
+        for(const k of Object.keys(j)) D.m.set(hashKey(k), [k, jsonToPy(j[k])]);
+        return D;
+      }
+      return null;
+    };
+    const jsonParse = (txt) => {
+      let j;
+      try { j = JSON.parse(String(txt)); } catch(e){
+        throw new PyErr('JSONDecodeError', 'Invalid JSON: ' + String(e.message).slice(0, 80));
+      }
+      return jsonToPy(j);
+    };
     const m = new PyModule('json');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
     function dumps(v, indent, level, sortK, ensureAscii){
@@ -1130,7 +1155,8 @@ globalThis.__pyModules = {
     });
     N('loads', (a) => jsonParse(pyStr(a[0])));
     N('load', (a) => jsonParse(a[0].data || iv.fs[a[0].path] || ''));
-    m.ns.set('JSONDecodeError', (() => { const c = new PyClass('JSONDecodeError', null); c.builtinExc = true; return c; })());
+    // [fix] JSONDecodeError ⊂ ValueError（CPython 语义）：base 接 ValueError
+    m.ns.set('JSONDecodeError', (() => { const c = new PyClass('JSONDecodeError', BUILTIN_TYPE_FOR['ValueError'] || null); c.builtinExc = true; return c; })());
     return m;
   },
   hashlib(iv){

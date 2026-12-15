@@ -1031,12 +1031,26 @@ function parsePy(toks){
   }
 
   globalThis.__pyParseExprSnippet = parseExprSnippet;
-  globalThis.__pyStrToBytes = strToBytes;
   skipNew();
   const prog = parseProgram();
   return prog;
 }
 
+// [fix] strToBytes 导出修正：原导出语句误置于 parsePy 函数体内（死代码），
+// 第 2/3 部分解构 globalThis.__pyStrToBytes 得 undefined——hashlib 等
+// bytes 路径受影响。此处顶层独立实现 UTF-8 编码（与 parsePy 内部版本逐字节一致）。
+globalThis.__pyStrToBytes = function strToBytes(s){
+  const b = [];
+  for(let i = 0; i < s.length; i++){
+    const cp = s.codePointAt(i);
+    if(cp > 0xffff) i++;
+    if(cp < 0x80) b.push(cp);
+    else if(cp < 0x800){ b.push(0xc0 | (cp >> 6), 0x80 | (cp & 63)); }
+    else if(cp < 0x10000){ b.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)); }
+    else { b.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)); }
+  }
+  return b;
+};
 globalThis.__pyLex = lexPy;
 globalThis.__pyParseRaw = parsePy; // 裸 token 解析器(引擎内部用)
 globalThis.__pyParse = (src) => parsePy(lexPy(src)); // 字符串便捷入口(测试用)

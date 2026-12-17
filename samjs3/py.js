@@ -1130,6 +1130,8 @@ function typeName(v){
   if(v && v.__bound) return 'method';
   if(v && v.__pybytes) return 'bytes';
   if(v && v.__deque) return 'deque';
+  // [v1.21.47] 迭代器此前落到 'object'（list(iter(x)) → TypeError 的直接原因）
+  if(v && v.__isiter) return 'iterator';
   return 'object';
 }
 
@@ -1352,6 +1354,13 @@ function pyRepr(v, depth){
   if(v && v.__native) return '<built-in function ' + v.name + '>';
   if(v && v.__bound) return '<bound method ' + (v.fn.name || '?') + '>';
   if(v && v.__pyclass) return "<class '" + v.name + "'>";
+  // [v1.21.47] 迭代器 repr（此前 [object Object]）
+  if(v && v.__isiter){
+    const src = typeName(v.__iterroot || {});
+    const nm2 = (src && src !== 'object') ? src + '_iterator' : 'iterator';
+    let id2 = 0; try { id2 = v.__id || (v.__id = (Math.floor(Math.random() * 0xfffff) + 0x55555555)); } catch(eI){ id2 = 0; }
+    return '<' + nm2 + ' object at 0x' + (id2 >>> 0).toString(16) + '>';
+  }
   if(v && v.__pymod) return "<module '" + v.name + "'>";
   if(v && v.__pyinst){
     const m = lookupClass(v.cls, '__repr__') || lookupClass(v.cls, '__str__');
@@ -1960,6 +1969,16 @@ class Interp {
   }
 
   iterOf(v, line){
+    // [v1.21.47] 统一打 __isiter 标记：此前返回裸 {next(){}} 无标记，
+    // typeName → 'object'、打印成 [object Object]、二次迭代 TypeError。
+    const it = this._iterOfRaw(v, line);
+    if(it && !it.__isiter){
+      it.__isiter = true;
+      if(!it.__iterroot) it.__iterroot = v;
+    }
+    return it;
+  }
+  _iterOfRaw(v, line){
     if(Array.isArray(v)){
       let i = 0;
       return {next(){ if(i >= v.length) throw new StopIt(); return v[i++]; }};
@@ -2006,10 +2025,18 @@ class Interp {
       }
       const gm = lookupClass(v.cls, '__getitem__');
       if(gm){
+        // [v1.21.47] CPython 回退链：无 __iter__ 时按 __getitem__(0,1,2...) 取到
+        // IndexError 为止。此前 e.type 恒按字符串比较，而 raise IndexError()
+        // 抛出的 e.type 是类对象 → 判断永不成立 → 异常直接穿透。
+        const isIdxOrStop = (e) => {
+          if(!(e instanceof PyErr)) return false;
+          const tn = typeof e.type === 'string' ? e.type : (e.type && e.type.name);
+          return tn === 'IndexError' || tn === 'StopIteration';
+        };
         let i = 0;
         return {next(){
           try { return callValue(bindMethod(v, gm), [i++], {}, line); }
-          catch(e){ if(e instanceof PyErr && (e.type === 'IndexError' || e.type === 'StopIteration')) throw new StopIt(); throw e; }
+          catch(e){ if(isIdxOrStop(e)) throw new StopIt(); throw e; }
         }};
       }
     }
@@ -2137,8 +2164,9 @@ class Interp {
       case '!=': return !pyEq(a, b);
       case 'is': return a === b || (a === null && b === undefined) || (a === undefined && b === null);
       case 'is not': return !this.cmpOne('is', a, b, line);
-      case 'in': return pyContains(a, b, line);
-      case 'not in': return !pyContains(a, b, line);
+      // [v1.21.47] 传 this：pyContains 需要 Interp 实例才能调 iterOf
+      case 'in': return pyContains(a, b, line, this);
+      case 'not in': return !pyContains(a, b, line, this);
       case '<': case '<=': case '>': case '>=': return this.ordCmp(op, a, b, line);
     }
     typeErr(op, a, b, line);
@@ -2187,7 +2215,7 @@ function typeErr(op, a, b, line){
   throw new PyErr('TypeError', "bad operand type for " + op + ": '" + typeName(a) + "'");
 }
 
-function pyContains(a, b, line){
+function pyContains(a, b, line, iv){
   if(typeof b === 'string') return typeof a === 'string' ? b.includes(a) : typeErrIn(a, b, line);
   if(Array.isArray(b)) return b.some(x => pyEq(x, a));
   if(b && b.__tup) return b.a.some(x => pyEq(x, a));
@@ -2201,16 +2229,25 @@ function pyContains(a, b, line){
   if(b && b.__pyinst){
     const f = lookupClass(b.cls, '__contains__');
     if(f) return pyTruth(callValue(bindMethod(b, f), [a], {}, line));
-    const im = lookupClass(b.cls, '__iter__');
-    if(im){
-      const raw = callValue(bindMethod(b, im), [], {}, line);
-      const nx = raw && raw.__pyinst ? lookupClass(raw.cls, '__next__') : null;
-      if(nx){
-        while(true){
-          try { if(pyEq(callValue(bindMethod(raw, nx), [], {}, line), a)) return true; }
-          catch(e){ if(e instanceof PyErr && (e.type === 'StopIteration' || (e.type && e.type.name === 'StopIteration'))) return false; throw e; }
-        }
+    // [v1.21.47] 不只看 __iter__：CPython 的 in 同样走 iter() 的完整回退链
+    //（无 __iter__ 时用 __getitem__(0,1,2...) 直到 IndexError）
+    let it = null;
+    try { it = iv ? iv.iterOf(b, line) : null; } catch(eI){ it = null; }
+    if(it){
+      while(true){
+        let x;
+        try { x = it.next(); }
+        catch(e){ if(e instanceof StopIt) return false; throw e; }
+        if(pyEq(x, a)) return true;
       }
+    }
+  }
+  if(b && b.__isiter){
+    while(true){
+      let x;
+      try { x = b.next(); }
+      catch(e){ if(e instanceof StopIt) return false; throw e; }
+      if(pyEq(x, a)) return true;
     }
   }
   typeErrIn(a, b, line);
@@ -3224,12 +3261,14 @@ function installBuiltins(iv, env){
     }};
   });
   B('filter', (args) => {
+    // [v1.21.47] fn 为 None 时按元素真值过滤（此前写成 pyTruth(fn)，
+    // 函数对象恒为真 → filter 退化成恒等映射，一个都不筛）
     const fn = args[0], it = iv.iterOf(args[1], 0);
+    const noFn = (fn === null || fn === undefined);
     return {__isiter: true, next(){
       while(true){
         const v = it.next();
-        if(fn === null || fn === undefined || pyTruth(fn)) return v;
-        if(pyTruth(callValue(fn, [v], {}, 0))) return v;
+        if(noFn ? pyTruth(v) : pyTruth(callValue(fn, [v], {}, 0))) return v;
       }
     }};
   });
@@ -3279,7 +3318,20 @@ function installBuiltins(iv, env){
   B('bin', (args) => { const n = pyToNum(args[0]); return (n < 0 ? '-0b' : '0b') + Math.abs(n).toString(2); });
   B('hash', (args) => { const h = hashKey(args[0]); let r = 0; for(let i = 0; i < h.length; i++) r = (r * 31 + h.charCodeAt(i)) | 0; return Math.abs(r); });
   B('id', (args) => { const v = args[0]; if(v && typeof v === 'object') return v.__id || (v.__id = (objIdSeq += 7)); return 0; });
-  B('iter', (args) => iv.iterOf(args[0], 0));
+  // [v1.21.47] iter(x) 取迭代器；iter(callable, sentinel) 反复调用直到等于 sentinel
+  B('iter', (args) => {
+    if(args.length > 1){
+      const f = args[0], sentinel = args[1];
+      if(!(f && (f.__pyfunc || f.__native || f.__bound || (f.__pyinst && lookupClass(f.cls, '__call__')))))
+        throw new PyErr('TypeError', 'iter(v, w): v must be callable');
+      return {__isiter: true, next(){
+        const v = callValue(f, [], {}, 0);
+        if(v !== undefined && v !== null && pyEq(v, sentinel)) throw new StopIt();
+        return v;
+      }};
+    }
+    return iv.iterOf(args[0], 0);
+  });
   B('next', (args) => {
     const it = args[0];
     try { return it.next(); } catch(e){ if(e instanceof StopIt){ if(args.length > 1) return args[1]; throw new PyErr('StopIteration', ''); } throw e; }

@@ -539,7 +539,8 @@ function parsePy(toks){
           e = parseExpr();
           if(at('from')){ next(); cause = parseExpr(); }
         }
-        return {t: 'raise', e, line: t.line};
+        // [v1.21.46] cause 此前解析后即丢弃 → __cause__ 恒缺失
+        return {t: 'raise', e, cause, line: t.line};
       }
       case 'global': { next(); const names = parseNameList(); return {t: 'global', names, line: t.line}; }
       case 'nonlocal': { next(); const names = parseNameList(); return {t: 'nonlocal', names, line: t.line}; }
@@ -1072,20 +1073,44 @@ function PyModule(name){ this.__pymod = true; this.name = name; this.ns = new Ma
 function PyBound(obj, fn){ this.__bound = true; this.obj = obj; this.fn = fn; }
 function PyBytes(b){ this.__pybytes = true; this.b = b; }
 
+// [v1.21.46] 按 CPython 真实层级书写（父 → 直接子）。此前 ZeroDivisionError
+// 等直接挂在 Exception 下、ArithmeticError/LookupError 反被当叶子，
+// except Exception 兜底对它们全部失效。
 const BUILTIN_EXC = {
   BaseException: ['Exception','SystemExit','KeyboardInterrupt','GeneratorExit'],
-  Exception: ['TypeError','ValueError','KeyError','IndexError','AttributeError','NameError',
-    'ZeroDivisionError','FileNotFoundError','FileExistsError','PermissionError','OSError','IOError',
-    'StopIteration','RuntimeError','RecursionError','NotImplementedError','AssertionError','EOFError',
-    'ImportError','ModuleNotFoundError','OverflowError','ArithmeticError','LookupError',
-    'UnicodeError','UnicodeDecodeError','TimeoutError','MemoryError','BlockingIOError','IndentationError','SyntaxError','UnicodeEncodeError'],
+  Exception: ['TypeError','ValueError','AttributeError','NameError','OSError',
+    'ArithmeticError','LookupError','StopIteration','RuntimeError','ImportError',
+    'AssertionError','EOFError','UnicodeError','MemoryError','SyntaxError',
+    'IndentationError','DeprecationWarning'],
+  ValueError: ['JSONDecodeError'],
+  ArithmeticError: ['ZeroDivisionError','OverflowError','FloatingPointError'],
+  LookupError: ['KeyError','IndexError'],
+  OSError: ['FileNotFoundError','FileExistsError','PermissionError','TimeoutError',
+    'BlockingIOError','ConnectionError','IsADirectoryError','NotADirectoryError',
+    'InterruptedError','ProcessLookupError'],
+  ImportError: ['ModuleNotFoundError'],
+  UnicodeError: ['UnicodeDecodeError','UnicodeEncodeError','UnicodeTranslateError'],
+  RuntimeError: ['RecursionError','NotImplementedError'],
 };
-// 展开继承链: 子 → [父链]
+// 子名 → 直接父名数组（多父累积）。[v1.21.46] 原实现把「父→子」当「子→[父]」
+// 写入后又被当父表遍历，语义混淆导致层级链根本没建起来。
 const EXC_PARENTS = {};
 for(const parent of Object.keys(BUILTIN_EXC)){
   EXC_PARENTS[parent] = EXC_PARENTS[parent] || [];
-  for(const child of BUILTIN_EXC[parent]) EXC_PARENTS[child] = [parent];
+  for(const child of BUILTIN_EXC[parent]){
+    const arr = EXC_PARENTS[child] || (EXC_PARENTS[child] = []);
+    if(arr.indexOf(parent) < 0) arr.push(parent);
+  }
 }
+// 名字 → 首父（构造类 base 引用链用）
+const EXC_FIRST_PARENT = {};
+EXC_FIRST_PARENT['BaseException'] = null;
+EXC_FIRST_PARENT['Exception'] = 'BaseException';
+for(const nm of Object.keys(EXC_PARENTS)){
+  const ps = EXC_PARENTS[nm];
+  if(ps && ps.length && EXC_FIRST_PARENT[nm] === undefined) EXC_FIRST_PARENT[nm] = ps[0];
+}
+globalThis.__pyExcFirstParent = EXC_FIRST_PARENT;
 
 function typeName(v){
   if(v === null || v === undefined) return 'NoneType';
@@ -1232,6 +1257,14 @@ function bindMethod(inst, fn){
   return fn;
 }
 function getAttr(obj, name, iv){
+  // [v1.21.46] 异常实例的 __cause__/__context__/__suppress_context__ 恒可读
+  if(obj && obj.__pyinst && (name === '__cause__' || name === '__context__' ||
+     name === '__suppress_context__' || name === '__traceback__')){
+    if(obj.attrs.has(name)) return obj.attrs.get(name);
+    if(name === '__suppress_context__') return false;
+    return null;
+  }
+  
   if(obj && obj.__pyinst){
     if(obj.attrs.has(name)) return obj.attrs.get(name);
     const m = lookupClass(obj.cls, name);
@@ -1264,6 +1297,14 @@ function getAttr(obj, name, iv){
   }
   if(obj && obj.__pyclass){
     if(obj.ns.has(name)) return obj.ns.get(name);
+    // [v1.21.46] 类对象的通用 dunder：此前 type(e).__name__ / int.__name__
+    // 全部抛 AttributeError（实盘日志必用），一并对齐 CPython
+    if(name === '__name__' || name === '__qualname__') return obj.name;
+    if(name === '__module__') return 'builtins';
+    if(name === '__doc__') return obj.ns.has('__doc__') ? obj.ns.get('__doc__') : null;
+    if(name === '__dict__'){ const d = new PyDict(); for(const [k, v] of obj.ns) d.m.set(hashKey(k), [k, v]); return d; }
+    if(name === '__mro__'){ const out = []; let c = obj; let g = 0; while(c && g++ < 32){ out.push(c); c = c.base || null; } return out; }
+    if(name === '__bases__') return obj.base ? [obj.base] : [];
     if(obj.base){ const m = lookupClass(obj.base, name); if(m !== null) return m; }
     throw new PyErr('AttributeError', "type object '" + obj.name + "' has no attribute '" + name + "'");
   }
@@ -1516,7 +1557,21 @@ class Interp {
           throw new PyErr('RuntimeError', 'No active exception to re-raise');
         }
         const v = this.eval(st.e, env);
-        throw this.makeExc(v, st.line);
+        const errObj = this.makeExc(v, st.line);
+        // [v1.21.46] raise X from e → __cause__（并置 __suppress_context__）
+        if(st.cause){
+          let cv = this.eval(st.cause, env);
+          if(cv && cv.__pyerr && !cv.__pyinst) cv = this.excInstance(cv);
+          errObj.cause = cv;
+          errObj.suppressContext = true;
+          if(v && v.__pyinst){
+            v.attrs.set('__cause__', cv);
+            v.attrs.set('__suppress_context__', true);
+          }
+        } else if(this.currentErr && errObj !== this.currentErr){
+          errObj.context = this.excInstance(this.currentErr);
+        }
+        throw errObj;
       }
       case 'try': {
         try {
@@ -1527,7 +1582,14 @@ class Interp {
             if(e instanceof PyErr){
               for(const ex of st.excepts){
                 if(!ex.type || this.excMatch(e, this.eval(ex.type, env))){
-                  if(ex.name) env.setLocal(ex.name, e.val !== undefined ? e.val : e);
+                  // [v1.21.46] except as e 绑真异常实例（此前绑 e.val，
+                  // 内建异常的 val 常是 undefined → e 拿到 PyErr 信号，
+                  // str(e)/e.args/isinstance 全崩）
+                  if(ex.name){
+                    let bindVal = e.val;
+                    if(bindVal === undefined || bindVal === null || bindVal === e) bindVal = this.excInstance(e);
+                    env.setLocal(ex.name, bindVal);
+                  }
                   this.currentErr = e;
                   this.execBlock(ex.body, env);
                   this.currentErr = null;
@@ -1640,6 +1702,26 @@ class Interp {
   tryAttr(obj, name){
     if(obj && obj.__pyinst){ const m = lookupClass(obj.cls, name); return m; }
     return null;
+  }
+
+  // [v1.21.46] PyErr 信号 → Python 异常实例（except as e / __cause__ 用）
+  excInstance(e){
+    if(e && e.__pyinst) return e;
+    if(!(e && e.__pyerr)) return e;
+    const tn = typeof e.type === 'string' ? e.type : (e.type && e.type.name) || 'Exception';
+    let cls = null;
+    try { cls = this.builtinsEnv ? this.builtinsEnv.get(tn) : null; } catch(eG){ cls = null; }
+    if(!cls || !cls.__pyclass){
+      cls = (globalThis.__pyExcClasses && globalThis.__pyExcClasses[tn]) || new PyClass(tn, null);
+      cls.builtinExc = true;
+    }
+    const inst = new PyInstance(cls);
+    inst.attrs.set('args', new Tup([e.msg || '']));
+    inst.attrs.set('message', e.msg || '');
+    if(e.cause) inst.attrs.set('__cause__', e.cause);
+    if(e.context) inst.attrs.set('__context__', e.context);
+    if(e.suppressContext) inst.attrs.set('__suppress_context__', true);
+    return inst;
   }
 
   makeExc(v, line){
@@ -2482,6 +2564,7 @@ const callValue = globalThis.__pyCall, getAttr = globalThis.__pyGetAttr, setAttr
       pyTruth = globalThis.__pyTruth, pyEq = globalThis.__pyEq, pyStr = globalThis.__pyStr,
       pyRepr = globalThis.__pyRepr, typeName = globalThis.__pyType, hashKey = globalThis.__pyHashKey,
       fmtValue = globalThis.__pyFmtValue, EXC_PARENTS = globalThis.__pyExcParents,
+      EXC_FIRST_PARENT = globalThis.__pyExcFirstParent,
       pyToNum = globalThis.__pyToNum, strToBytes = globalThis.__pyStrToBytes;
 
 /* ---------------- 手写哈希算法 ---------------- */
@@ -2600,8 +2683,10 @@ const PARENT_OF = {};
 {
   PARENT_OF['BaseException'] = null;
   PARENT_OF['Exception'] = 'BaseException';
-  for(const parent of Object.keys(EXC_PARENTS)){
-    for(const child of EXC_PARENTS[parent]) if(PARENT_OF[child] === undefined) PARENT_OF[child] = parent;
+  // [v1.21.46] 直接取 EXC_FIRST_PARENT（此前遍历 EXC_PARENTS 把叶子数组
+  // 当成子列表展开，写出反方向的边，异常链彻底走错）
+  for(const nm of Object.keys(EXC_FIRST_PARENT)){
+    if(PARENT_OF[nm] === undefined) PARENT_OF[nm] = EXC_FIRST_PARENT[nm];
   }
 }
 function isExcClassChain(cls){
@@ -3152,7 +3237,16 @@ function installBuiltins(iv, env){
   B('all', (args) => { for(const x of collectIter(iv, args[0], 0)) if(!pyTruth(x)) return false; return true; });
   B('isinstance', (args) => pyIsInstance(args[0], args[1]));
   B('issubclass', (args) => pyIsSubclass(args[0], args[1]));
-  B('getattr', (args) => getAttr(args[0], pyStr(args[1]), iv));
+  // [v1.21.46] getattr 三参数：AttributeError/KeyError/IndexError → 返默认值
+  B('getattr', (args) => {
+    try {
+      return getAttr(args[0], pyStr(args[1]), iv);
+    } catch(eG){
+      const etn = (eG && eG.__pyerr) ? (typeof eG.type === 'string' ? eG.type : (eG.type && eG.type.name)) : null;
+      if(args.length > 2 && (etn === 'AttributeError' || etn === 'KeyError' || etn === 'IndexError')) return args[2];
+      throw eG;
+    }
+  });
   B('setattr', (args) => { setAttr(args[0], pyStr(args[1]), args[2], iv); return null; });
   B('hasattr', (args) => { try { getAttr(args[0], pyStr(args[1]), iv); return true; } catch(e){ return false; } });
   B('delattr', (args) => { const o = args[0]; if(o && o.__pyinst) o.attrs.delete(pyStr(args[1])); return null; });
@@ -3231,18 +3325,45 @@ function installBuiltins(iv, env){
     return T_OBJECT;
   });
   // 内建异常类对象
-  for(const name of Object.keys(EXC_PARENTS).concat(['Exception','BaseException'])){
-    const c = new PyClass(name, null);
+  // [v1.21.46] ① 两趟建类后回填真 base 引用（此前 base 恒 null，
+  // issubclass / except 类对象匹配全废）② 统一 __str__/__repr__ 走 args
+  const EXC_CLASSES = {};
+  for(const nm of Object.keys(EXC_PARENTS).concat(['Exception','BaseException'])){
+    if(EXC_CLASSES[nm]) continue;
+    const c = new PyClass(nm, null);
     c.builtinExc = true;
-    const mk = (cls) => (args) => {
+    EXC_CLASSES[nm] = c;
+    const mk = () => (args) => {
       const self = args[0]; // 绑定的实例
-      self.attrs.set('args', args.slice(1));
+      self.attrs.set('args', new Tup(args.slice(1)));
       self.attrs.set('message', args.length > 1 ? pyStr(args[1]) : '');
       return null;
     };
-    c.ns.set('__init__', new PyNative(name, mk(c)));
-    E(name, c);
+    c.ns.set('__init__', new PyNative(nm, mk()));
+    const excArgText = (self, forceRepr) => {
+      const a = self.attrs.get('args');
+      const list = (a && a.__tup) ? a.a : (Array.isArray(a) ? a : []);
+      if(!list.length) return '';
+      const isKey = (self.cls && self.cls.name === 'KeyError');
+      const one = (x) => {
+        if(isKey && typeof x === 'string') return (forceRepr ? pyRepr(x, 0) : x);
+        return (forceRepr || isKey) ? pyRepr(x, 0) : pyStr(x);
+      };
+      if(list.length === 1) return one(list[0]);
+      return '(' + list.map(one).join(', ') + ')';
+    };
+    c.ns.set('__str__', new PyNative('__str__', (args) => excArgText(args[0], false)));
+    c.ns.set('__repr__', new PyNative('__repr__', (args) => {
+      const t = excArgText(args[0], true);
+      return nm + (t === '' ? '()' : '(' + t + ')');
+    }));
+    E(nm, c);
   }
+  for(const nm of Object.keys(EXC_CLASSES)){
+    const pn = EXC_FIRST_PARENT[nm];
+    if(pn && EXC_CLASSES[pn]) EXC_CLASSES[nm].base = EXC_CLASSES[pn];
+  }
+  globalThis.__pyExcClasses = EXC_CLASSES;
   // 类型名
   for(const [nm, t] of Object.entries(BUILTIN_TYPE_FOR)){
     if(TYPE_CTORS[nm]) t.ctor = TYPE_CTORS[nm];
@@ -3278,6 +3399,9 @@ function pyIsInstance(v, t){
     if(v && v.__pyinst){
       let c = v.cls;
       while(c){ if(c === t) return true; c = c.base; }
+      // [v1.21.46] 类引用链不通时回落异常名链（内建异常两侧类对象未必同一份）
+      if(v.cls && v.cls.name && t.name && globalThis.__pyExcIsSub &&
+         globalThis.__pyExcIsSub(v.cls.name, t.name)) return true;
       return false;
     }
     return false;
@@ -3291,6 +3415,8 @@ function pyIsSubclass(a, b){
     if(b.builtinType) return a.builtinType && a.name === b.name;
     let c = a;
     while(c){ if(c === b || (!c.builtinType && c.name === b.name)) return true; c = c.base; }
+    // [v1.21.46] 类引用链不通时回落异常名链（PARENT_OF）
+    if(a.name && b.name && globalThis.__pyExcIsSub) return globalThis.__pyExcIsSub(a.name, b.name);
     return false;
   }
   return false;

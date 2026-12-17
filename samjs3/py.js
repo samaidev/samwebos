@@ -1111,6 +1111,21 @@ for(const nm of Object.keys(EXC_PARENTS)){
   if(ps && ps.length && EXC_FIRST_PARENT[nm] === undefined) EXC_FIRST_PARENT[nm] = ps[0];
 }
 globalThis.__pyExcFirstParent = EXC_FIRST_PARENT;
+// [v1.21.48] 异常表自检：凡不能顺首父链走到 BaseException 的直接抛错，
+// 避免再出现「漏注册 / 挂错层级」导致 except 兜底静默失效。
+(function selfCheckExcTable(){
+  const problems = [];
+  for(const nm of Object.keys(EXC_FIRST_PARENT)){
+    if(nm === 'BaseException') continue;
+    let c = nm, guard = 0, ok = false;
+    while(c && guard++ < 32){
+      if(c === 'BaseException'){ ok = true; break; }
+      c = EXC_FIRST_PARENT[c] || null;
+    }
+    if(!ok) problems.push(nm);
+  }
+  if(problems.length) throw new Error('[py-exc] 异常继承表存在断链: ' + problems.join(', '));
+})();
 
 function typeName(v){
   if(v === null || v === undefined) return 'NoneType';
@@ -1733,10 +1748,32 @@ class Interp {
     return inst;
   }
 
+  // [v1.21.48] 类对象是否异常类（沿 base 链找，名链兜底）
+  isExcClass(v){
+    if(!(v && v.__pyclass)) return false;
+    let c = v, g = 0;
+    while(c && g++ < 32){
+      if(c.name === 'BaseException') return true;
+      c = c.base || null;
+    }
+    const nm = v.name;
+    return !!(EXC_PARENTS.hasOwnProperty(nm) || nm === 'Exception' || nm === 'BaseException');
+  }
   makeExc(v, line){
     if(v instanceof PyErr) return v;
     if(typeof v === 'string'){
       const e = new PyErr('Exception', v); e.val = v; return e;
+    }
+    // [v1.21.48] raise SomeError（类对象，不带括号）——此前完全没有分支处理，
+    // 直接掉进兜底。CPython 里这是合法写法（等价于 raise 该类无参实例）。
+    if(v && v.__pyclass){
+      if(!this.isExcClass(v)) throw new PyErr('TypeError', 'exceptions must derive from BaseException');
+      const inst = new PyInstance(v);
+      inst.attrs.set('args', new Tup([]));
+      inst.attrs.set('message', '');
+      const e2 = new PyErr(v, '');
+      e2.val = inst;
+      return e2;
     }
     if(v && v.__pyinst){
       const cls = v.cls;
@@ -1744,16 +1781,20 @@ class Interp {
       const args = v.attrs.has('args') ? v.attrs.get('args') : [];
       const msg = Array.isArray(args) && args.length ? pyStr(args[0]) : '';
       if(!isBuiltinName){
-        // 用户自定义异常: 检查是否继承 Exception
-        let ok = false, c = cls;
-        while(c){ if(EXC_PARENTS.hasOwnProperty(c.name) || c.name === 'Exception'){ ok = true; break; } c = c.base; }
+        // 用户自定义异常: 必须继承 BaseException（不是 Exception——
+        // KeyboardInterrupt / SystemExit / GeneratorExit 三个直系子类也该允许）
+        let ok = false, c = cls, g2 = 0;
+        while(c && g2++ < 32){
+          if(c.name === 'BaseException'){ ok = true; break; }
+          c = c.base || null;
+        }
         if(!ok) throw new PyErr('TypeError', 'exceptions must derive from BaseException');
       }
       const e = new PyErr(cls, msg);
       e.val = v;
       return e;
     }
-    const e = new PyErr('TypeError', '异常必须是 Exception 的实例');
+    const e = new PyErr('TypeError', 'exceptions must derive from BaseException');
     e.val = v;
     return e;
   }

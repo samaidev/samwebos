@@ -1563,10 +1563,13 @@ class Interp {
         return;
       }
       case 'class': {
-        const base = st.bases.length ? this.eval(st.bases[0], this.modEnv) : null;
+        // [v1.21.49] 基类表达式必须用当前帧 env 求值。此前写死 this.modEnv，
+        // 导致函数内 class B(A) 查不到同作用域的局部类 A
+        //（NameError: name 'A' is not defined）。
+        const base = st.bases.length ? this.eval(st.bases[0], env) : null;
         if(base && !(base instanceof PyClass)) throw new PyErr('TypeError', '类基类必须是类对象');
         const cls = new PyClass(st.name, base && base.__pyclass ? base : null);
-        const cenv = new Env(this.modEnv); // 类体内可见全局/内建
+        const cenv = new Env(env); // 类体可见外层局部 + 全局/内建
         cenv.v.set('__name__', st.name);
         this.execBlock(st.body, cenv);
         for(const [k2, v2] of cenv.v) if(v2 instanceof PyFunc) v2.__inClass = cls; // super() 支持
@@ -1665,7 +1668,7 @@ class Interp {
           } else if(tg.t === 'index'){
             const o = this.eval(tg.o, env), k = this.eval(tg.i, env);
             if(Array.isArray(o)) o.splice(pyIndexNorm(k, o.length), 1);
-            else if(o && o.__pydict){ const h = hashKey(k); if(!o.m.has(h)) throw new PyErr('KeyError', pyRepr(k)); o.m.delete(h); }
+            else if(o && o.__pydict){ const h = hashKey(k); if(!o.m.has(h)) throw new PyErr('KeyError', k); o.m.delete(h); }
             else if(o && o.__pyinst){
               const m = lookupClass(o.cls, '__delitem__');
               if(m) callValue(bindMethod(o, m), [k], {}, tg.line);
@@ -2326,7 +2329,7 @@ function pyGetIndex(o, k, line){
         return v;
       }
       if(o.__counter) return 0;
-      throw new PyErr('KeyError', pyRepr(k));
+      throw new PyErr('KeyError', k);
     }
     return o.m.get(h)[1];
   }
@@ -2555,13 +2558,28 @@ function callValue(f, args, kw, line){
         // 生成器: 急切物化 — yield 值收集为列表返回 (有界生成器语义完备)
         if(!iv.genStack) iv.genStack = [];
         const collected = [];
+        let genErr = null;
         iv.genStack.push(collected);
         try {
           iv.execBlock(f.body, fenv);
+        } catch(eG){
+          // [v1.21.49] 生成器体内的异常不能在此冒泡：CPython 里 g() 只拿
+          // 生成器对象，异常要到 next() 才在使用方帧抛出。此前就地冒泡 →
+          // `try: next(it)` 接不住（异常发生在 g() 调用点），整脚本终止。
+          if(!(eG instanceof RetS)) genErr = eG;
         } finally {
           iv.genStack.pop();
         }
-        return collected;
+        if(!genErr) return collected;
+        // 先吐完已 yield 的值，耗尽后再抛原异常（延迟到使用方帧）
+        let gi = 0;
+        return {
+          __isiter: true, __iterroot: collected,
+          next(){
+            if(gi < collected.length) return collected[gi++];
+            throw genErr;
+          },
+        };
       }
       try {
         iv.execBlock(f.body, fenv);
@@ -2914,7 +2932,7 @@ function builtinAttr(obj, name, iv){
       case 'values': return N(() => { const vs = vals().map(p => p[1]); let i = 0; return {__isiter: true, next(){ if(i >= vs.length) throw new StopIt(); return vs[i++]; }}; });
       case 'items': return N(() => { const ps = vals().map(p => new Tup(p)); let i = 0; return {__isiter: true, next(){ if(i >= ps.length) throw new StopIt(); return ps[i++]; }}; });
       case 'get': return N((a) => { const h = hashKey(a[0]); if(d.m.has(h)) return d.m.get(h)[1]; return a.length > 1 ? a[1] : null; });
-      case 'pop': return N((a) => { const h = hashKey(a[0]); if(!d.m.has(h)) return a.length > 1 ? a[1] : (() => { throw new PyErr('KeyError', pyRepr(a[0])); })(); const p = d.m.get(h)[1]; d.m.delete(h); return p; });
+      case 'pop': return N((a) => { const h = hashKey(a[0]); if(!d.m.has(h)) return a.length > 1 ? a[1] : (() => { throw new PyErr('KeyError', a[0]); })(); const p = d.m.get(h)[1]; d.m.delete(h); return p; });
       case 'popitem': return N(() => { if(!d.m.size) throw new PyErr('KeyError', 'popitem(): dictionary is empty'); const entries = [...d.m.entries()]; const [h, p] = entries[entries.length - 1]; d.m.delete(h); return new Tup(p); });
       case 'update': return N((a, kw) => {
         const src = a[0];
@@ -2937,7 +2955,7 @@ function builtinAttr(obj, name, iv){
     const addAll = (other) => { for(const p of collectIter(iv, other, 0)) st2.m.set(hashKey(p), [p]); };
     switch(name){
       case 'add': return N((a) => { st2.m.set(hashKey(a[0]), [a[0]]); return null; });
-      case 'remove': return N((a) => { const h = hashKey(a[0]); if(!st2.m.has(h)) throw new PyErr('KeyError', pyRepr(a[0])); st2.m.delete(h); return null; });
+      case 'remove': return N((a) => { const h = hashKey(a[0]); if(!st2.m.has(h)) throw new PyErr('KeyError', a[0]); st2.m.delete(h); return null; });
       case 'discard': return N((a) => { st2.m.delete(hashKey(a[0])); return null; });
       case 'pop': return N(() => { if(!st2.m.size) throw new PyErr('KeyError', 'pop from an empty set'); const [h, p] = [...st2.m.entries()][0]; st2.m.delete(h); return p[0]; });
       case 'clear': return N(() => { st2.m.clear(); return null; });
@@ -3439,7 +3457,9 @@ function installBuiltins(iv, env){
       if(!list.length) return '';
       const isKey = (self.cls && self.cls.name === 'KeyError');
       const one = (x) => {
-        if(isKey && typeof x === 'string') return (forceRepr ? pyRepr(x, 0) : x);
+        // [v1.21.49] 与 sznm 对齐：KeyError('k') → str = "'k'"（直接加引号，
+        // 不走 pyRepr 避免二次转义）。此前返回原始 k，与 CPython 不符。
+        if(isKey && typeof x === 'string') return (forceRepr ? pyRepr(x, 0) : ("'" + x + "'"));
         return (forceRepr || isKey) ? pyRepr(x, 0) : pyStr(x);
       };
       if(list.length === 1) return one(list[0]);

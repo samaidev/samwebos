@@ -467,6 +467,8 @@ class Interp {
     // [v1.21.43] modCache 可由宿主传入共享（本地模块子解释器与主解释器
     // 同缓存——circ_a↔circ_b 循环导入此前各自缓存互不见 → 无限递归）
     this.modCache = o.modCache || new Map();
+    // [v1.21.60] sys.modules：真表（用户/插件自注册模块的落地处）
+    this.sysMods = o.sysMods || new PyDict();
     this.modEnv = null;
     this.lastExprVal = undefined;
   }
@@ -984,12 +986,26 @@ class Interp {
     return false;
   }
 
+  // [v1.21.60] 写 sys.modules（已有同名用户注册则不覆盖）
+  regSysMod(name, mod){
+    if(!this.sysMods || !this.sysMods.m) return;
+    const h = hashKey(name);
+    if(!this.sysMods.m.has(h)) this.sysMods.m.set(h, [name, mod]);
+  }
+
   importModule(name, line){
+    // [v1.21.60] sys.modules 优先：用户用 types.ModuleType 自造模块后
+    // `sys.modules['x'] = m` 即可被 import（CPython 语义），扩展性来源
+    if(this.sysMods && this.sysMods.m){
+      const h0 = hashKey(name);
+      if(this.sysMods.m.has(h0)) return this.sysMods.m.get(h0)[1];
+    }
     if(this.modCache.has(name)) return this.modCache.get(name);
     const factories = globalThis.__pyModules || {};
     if(factories[name]){
       const mod = factories[name](this);
       this.modCache.set(name, mod);
+      this.regSysMod(name, mod);
       return mod;
     }
     // 内置子模块: collections.abc → 先导入父模块, 再取其属性命名空间
@@ -999,7 +1015,7 @@ class Interp {
       try {
         const parent = this.importModule(parentName, line);
         const sub = parent.ns && parent.ns.get(name.slice(dot + 1));
-        if(sub){ this.modCache.set(name, sub); return sub; }
+        if(sub){ this.modCache.set(name, sub); this.regSysMod(name, sub); return sub; }
       } catch(e2){ /* 父模块不是内置/已加载 → 走本地文件加载 */ }
     }
     // [v1.21.43] 本地 .py 加载重写（此前仅支持顶层单文件——import
@@ -1081,6 +1097,7 @@ class Interp {
       mod.ns.set('__package__', pkgName);
       if(parentMod && parentMod.ns) parentMod.ns.set(fullName.slice(pd + 1), mod);
       this.modCache.set(fullName, mod);
+      this.regSysMod(fullName, mod);
       return mod;
     };
     const local = loadLocal(name);
@@ -2352,6 +2369,7 @@ function instantiate(cls, args, kw, line){
 globalThis.__pyInterp = Interp;
 globalThis.__pyToNum = pyToNum;
 globalThis.__pyTypes = {Tup, PyDict, PySet, PyRange, PyFunc, PyNative, PyClass, PyInstance, PyModule, PyBound, PyBytes, Env};
+globalThis.__pyErrCtor = PyErr;   // [v1.21.60] 插件侧抛 Python 异常用
 globalThis.__pyCall = callValue;
 globalThis.__pyGetAttr = getAttr;
 globalThis.__pySetAttr = setAttr;

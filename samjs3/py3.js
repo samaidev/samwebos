@@ -1365,6 +1365,30 @@ globalThis.__pyModules = {
     N('binomialvariate', (a) => { const n = Math.trunc(pyToNum(a[0])), pr = pyToNum(a[1]); let c = 0; for(let i = 0; i < n; i++) if(rnd() < pr) c++; return c; });
     return m;
   },
+  // [v1.21.60] importlib：动态导入 / 重载，配合 sys.modules 做用户级扩展
+  importlib(iv){
+    const m = new PyModule('importlib');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('import_module', (a) => {
+      const name = pyStr(a[0]);
+      const pkg = a.length > 1 ? pyStr(a[1]) : '';
+      const full = (pkg && name.charAt(0) === '.') ? (pkg + name) : name;
+      return iv.importModule(full, 0);
+    });
+    N('invalidate_caches', () => null);
+    N('reload', (a) => {
+      const mod = a[0];
+      const nm = (mod && (mod.name || (mod.ns && mod.ns.get('__name__')))) || '';
+      if(!nm) throw new PyErr('TypeError', 'reload() argument must be a module');
+      // 清掉缓存与 sys.modules 里的登记，强制重跑源码
+      iv.modCache.delete(nm);
+      if(iv.sysMods && iv.sysMods.m) iv.sysMods.m.delete(hashKey(nm));
+      return iv.importModule(nm, 0);
+    });
+    N('find_spec', () => null);
+    m.ns.set('__name__', 'importlib');
+    return m;
+  },
   json(iv){
     // [sznm] jsonParse：JS 值 → samjs Python 值（上游缺失——json.loads/load
     // 引用了未定义的 jsonParse；对象→PyDict、数组→列表、bool→True/False）
@@ -3526,7 +3550,8 @@ globalThis.__pyModules = {
       throw e;
     }));
     m.ns.set('path', []);
-    m.ns.set('modules', new PyDict());
+    // [v1.21.60] 真 sys.modules（共享解释器实表）：用户 sys.modules['x']=m 生效
+    m.ns.set('modules', iv.sysMods || (iv.sysMods = new PyDict()));
     return m;
   },
   statistics(iv){
@@ -4361,7 +4386,8 @@ globalThis.__pyModules = {
     }));
     nsCls.ns.set('__repr__', new PyNative('__repr__', (a) => 'namespace(' + [...a[0].attrs.entries()].map(([k2, v]) => k2 + '=' + pyRepr(v, 1)).join(', ') + ')'));
     m.ns.set('SimpleNamespace', nsCls);
-    m.ns.set('ModuleType', (() => { const c = new PyClass('ModuleType'); c.kind = 'dummy'; return c; })());
+    // [v1.21.60] ModuleType('name') → 真模块对象（可 setattr，可塞 sys.modules）
+    m.ns.set('ModuleType', new PyNative('ModuleType', (a) => new PyModule(a.length ? pyStr(a[0]) : 'module')));
     m.ns.set('TracebackType', (() => { const c = new PyClass('TracebackType'); c.kind = 'dummy'; return c; })());
     m.ns.set('FrameType', (() => { const c = new PyClass('FrameType'); c.kind = 'dummy'; return c; })());
     N('MethodType', (a) => new PyBound(a[1], a[0] instanceof PyFunc ? a[0] : (a[0] && a[0].fn ? a[0] : a[0])));
@@ -5666,6 +5692,43 @@ function dayOfYear(d){
 /* ---------------- 导出 ---------------- */
 globalThis.Py = {
   version: '3.12.0-samjs',
+  // ═══ [v1.21.60] 用户/插件级扩展口 ═══
+  // registerModule(name, factory)：把自造的原生模块挂进模块表。
+  //   factory(iv) → PyModule（可用引擎内部构造器 globalThis.__pyNative 包装）
+  //   之后 python 侧 `import <name>` 即可用（sys.modules 同步登记）
+  // registerBuiltin(name, value)：直接注册一个内建名（等价内建作用域）
+  // modules()：列出当前可 import 的模块名（内置 + 已注册）
+  // newInterp(o)：裸解释器（宿主可复用 fs/sysMods 做插件沙箱）
+  registerModule(name, factory){
+    if(!name || typeof factory !== 'function') throw new TypeError('registerModule(name, factory)');
+    if(!globalThis.__pyModules) globalThis.__pyModules = {};
+    globalThis.__pyModules[String(name)] = factory;
+    return true;
+  },
+  unregisterModule(name){ if(globalThis.__pyModules) delete globalThis.__pyModules[String(name)]; return true; },
+  modules(){
+    const out = Object.keys(globalThis.__pyModules || {});
+    if(globalThis.__pyUserModules) out.push(...Object.keys(globalThis.__pyUserModules));
+    return out;
+  },
+  newInterp(o){ return new globalThis.__pyInterp(o || {}); },
+  // 插件构造内建值的工具箱（写原生模块必需的最小集合）
+  get kit(){
+    const T = globalThis.__pyTypes || {};
+    return {
+      Native: (name, fn) => new T.PyNative(name, fn),
+      Module: (name) => new T.PyModule(name),
+      Dict: () => new T.PyDict(),
+      Set: () => new T.PySet(),
+      Tup: (a) => new T.Tup(a),
+      Bytes: (a) => new T.PyBytes(a),
+      Class: (name, base) => new T.PyClass(name, base || null),
+      Instance: (cls) => new T.PyInstance(cls),
+      Err: (type, msg) => { const E = globalThis.__pyErrCtor; return E ? new E(type, msg) : null; },
+      num: (v) => Number(v),
+      str: (v) => (v === null || v === undefined) ? '' : String(v),
+    };
+  },
   run(o){
     const interp = new globalThis.__pyInterp(o);
     const r = interp.runTop(o.code, !!o.repl);

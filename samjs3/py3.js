@@ -570,6 +570,8 @@ function pyStrFormat(s, args, kw, iv){
 
 /* ---------------- installBuiltins ---------------- */
 function installBuiltins(iv, env){
+  // [v1.21.63] 记下内建环境，builtins 模块 import 时直接镜像它
+  iv.builtinsEnvRef = env;
   const B = (name, fn) => env.setLocal(name, new PyNative(name, fn));
   const E = (name, v) => env.setLocal(name, v);
 
@@ -1097,6 +1099,21 @@ const STR_METHODS = ['capitalize','casefold','center','count','encode','endswith
 
 /* ---------------- 模块注册表 ---------------- */
 globalThis.__pyModules = {
+  // [v1.21.63] import builtins（此前 NameError：模块表里没有）
+  builtins(iv){
+    const m = new PyModule('builtins');
+    const src = iv.builtinsEnvRef || iv.builtinsEnv;
+    if(src && src.v){
+      for(const [k, v] of src.v) m.ns.set(k, v);
+      let par = src.parent;
+      let guard = 0;
+      while(par && guard++ < 8){
+        for(const [k, v] of par.v) if(!m.ns.has(k)) m.ns.set(k, v);
+        par = par.parent;
+      }
+    }
+    return m;
+  },
   heapq(iv){
     const m = new PyModule('heapq');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
@@ -2018,6 +2035,23 @@ globalThis.__pyModules = {
           }
           return out;
         },
+        subn(repl, s, count){
+          // [v1.21.63] subn：复用 sub 的结果并统计实际替换次数
+          const str = pyStr(s);
+          let n = count === undefined ? -1 : pyToNum(count);
+          let hits = 0;
+          rg.lastIndex = 0;
+          const out = str.replace(rg, (...as) => {
+            if(n === 0) return as[0];
+            if(n > 0) n--;
+            hits++;
+            const groups = as.slice(0, -2);
+            let r = pyStr(repl);
+            r = r.replace(/\\(\d+)/g, (m2, d2) => groups[parseInt(d2)] !== undefined ? groups[parseInt(d2)] : m2);
+            return r;
+          });
+          return new Tup([out, hits]);
+        },
         sub(repl, s, count){
           rg.lastIndex = 0;
           const str = pyStr(s);
@@ -2048,6 +2082,8 @@ globalThis.__pyModules = {
     N('fullmatch', (a) => compile2(a[0], a.length > 2 ? pyToNum(a[2]) : 0).fullmatch(a[1]));
     N('findall', (a) => compile2(a[0], a.length > 2 ? pyToNum(a[2]) : 0).findall(a[1]));
     N('sub', (a) => compile2(a[0], a.length > 3 ? pyToNum(a[3]) : 0).sub(a[1], a[2], a.length > 4 ? a[4] : undefined));
+    // [v1.21.63] re.subn 补齐：返回 (新串, 替换次数)
+    N('subn', (a) => compile2(a[0], a.length > 3 ? pyToNum(a[3]) : 0).subn(a[1], a[2], a.length > 4 ? a[4] : undefined));
     N('split', (a) => pyStr(a[1]).split(convert(a[0], a.length > 2 ? pyToNum(a[2]) : 0)));
     N('escape', (a) => pyStr(a[0]).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     return m;
@@ -2707,9 +2743,16 @@ globalThis.__pyModules = {
     N('isnan', (a) => ndUnary(asNd(a[0]), x => (Number.isNaN(x) ? 1 : 0), 'bool'));
     N('isinf', (a) => ndUnary(asNd(a[0]), x => (x === Infinity || x === -Infinity ? 1 : 0), 'bool'));
     N('isfinite', (a) => ndUnary(asNd(a[0]), x => (Number.isFinite(x) ? 1 : 0), 'bool'));
-    N('nan_to_num', (a) => {
+    N('nan_to_num', (a, kw) => {
+      // [v1.21.63] 支持 nan=/posinf=/neginf= 关键字（此前一律填 0，nan=1.0 被忽略）
+      const k = kw || {};
+      const nanV = k.nan !== undefined && k.nan !== null ? ndNum(k.nan) : 0;
+      const posV = k.posinf !== undefined && k.posinf !== null ? ndNum(k.posinf) : 1e308;
+      const negV = k.neginf !== undefined && k.neginf !== null ? ndNum(k.neginf) : -1e308;
       const nd = asNd(a[0]);
-      return mkNd(nd.shape.slice(), nd.data.map(v => Number.isNaN(v) ? 0 : (v === Infinity ? 1e308 : (v === -Infinity ? -1e308 : v))), nd.dtype === 'bool' ? 'int64' : nd.dtype);
+      const dt = nd.dtype === 'bool' ? 'float64' : nd.dtype;
+      const out = nd.data.map(v => Number.isNaN(v) ? nanV : (v === Infinity ? posV : (v === -Infinity ? negV : v)));
+      return mkNd(nd.shape.slice(), out, dt);
     });
     const mkBin = (fn) => (a) => ndZip(a[0], a[1], (x, y) => fn(ndNum(x), ndNum(y)));
     N('add', mkBin((x, y) => x + y));
@@ -2721,8 +2764,9 @@ globalThis.__pyModules = {
     N('power', mkBin((x, y) => Math.pow(x, y)));
     N('maximum', mkBin((x, y) => (x > y ? x : y)));
     N('minimum', mkBin((x, y) => (x < y ? x : y)));
-    N('logical_and', mkBin((x, y) => (x && y ? 1 : 0)));
-    N('logical_or', mkBin((x, y) => (x || y ? 1 : 0)));
+    // [v1.21.63] logical_* 返回 bool 数组（此前给 0/1 float，掩码再运算就漂）
+    N('logical_and', (a) => ndZip(a[0], a[1], (x, y) => (pyTruth(x) && pyTruth(y)), 'bool'));
+    N('logical_or', (a) => ndZip(a[0], a[1], (x, y) => (pyTruth(x) || pyTruth(y)), 'bool'));
     N('where', (a, kw) => {
       const cond = asNd(a[0]);
       if(a.length === 1){
@@ -4676,22 +4720,30 @@ globalThis.__pyModules = {
   traceback(iv){
     const m = new PyModule('traceback');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    // [v1.21.63] 此前返回 iv.currentErr.stack（不存在）→ '[object Object]'，
+    // 现在用 Interp.tbText 出标准格式（含逐帧行号 + 源码行）
+    const excOf = (a) => (a && a.length && a[0] ? a[0] : iv.currentErr);
     N('format_exc', () => {
-      if (iv.currentErr) return iv.currentErr.stack || String(iv.currentErr) + '\n';
-      return 'NoneType: None\n';
+      const e = iv.currentErr;
+      if (!e) return 'NoneType: None\n';
+      return iv.tbText(e);
     });
-    N('print_exc', () => {
-      if (iv.currentErr) iv.errOut((iv.currentErr.stack || String(iv.currentErr)) + '\n');
-      return null;
-    });
+    N('print_exc', () => { if (iv.currentErr) iv.errOut(iv.tbText(iv.currentErr)); return null; });
     N('format_exception', (a) => {
-      const e = a.length ? a[0] : iv.currentErr;
-      return e ? [String(e) + '\n'] : ['NoneType: None\n'];
+      const e = excOf(a);
+      if (!e) return ['NoneType: None\n'];
+      return [iv.tbText(e)];
     });
     N('print_exception', (a) => {
-      const e = a.length ? a[0] : iv.currentErr;
-      if (e) iv.errOut(String(e) + '\n');
+      const e = excOf(a);
+      if (e) iv.errOut(iv.tbText(e));
       return null;
+    });
+    // [v1.21.63] extract_tb：帧列表 [(filename, lineno, name, text), ...]
+    N('extract_tb', (a) => {
+      const e = excOf(a);
+      const frs = (e && e.tb) || (e && e.attrs && e.attrs.get && e.attrs.get('__traceback__')) || [];
+      return frs.map(fr => (fr && fr.__tup) ? new Tup([fr.a[0], fr.a[1], fr.a[2], '']) : new Tup([fr.file || '<string>', fr.line, fr.func || '<module>', '']));
     });
     return m;
   },

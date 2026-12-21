@@ -451,7 +451,7 @@ class Interp {
     this.fs = Object.assign({}, o.fs || {});
     this.fsTouched = {};
     // [sznm] 步数预算（防 while True 卡死手机主线程；50M 步≈30-60s 上限）
-    this.stepBudget = (o.stepBudget === undefined ? Infinity : (o.stepBudget || Infinity));   // [samjs] 未指定=不限（浏览器/worker 侧不设上限）
+    this.stepBudget = (o.stepBudget === undefined ? Infinity : (o.stepBudget || Infinity));   // [samjs] 未指定=不限（浏览器/worker 侧不设上限） o.stepBudget);
     this.steps = 0;
     // [sznm] 宿主注入位：NeedNetSig 挂起信号类 + 本地模块加载器
     this.NeedNetSig = o.NeedNetSig || null;
@@ -545,6 +545,25 @@ class Interp {
     }
   }
 
+  // [v1.21.63] 统一 traceback 文本生成（formatError / traceback.format_exc 共用）
+  tbText(e){
+    if(!(e instanceof PyErr)){
+      if(e && e.__pyinst) return 'Traceback (most recent call last):\n' + pyStr(e.__class__ && e.__class__.name || e.cls && e.cls.name || 'Exception') + ': ' + pyStr(e) + '\n';
+      return 'Traceback (most recent call last):\n' + String((e && e.message) || e) + '\n';
+    }
+    let tn = typeof e.type === 'string' ? e.type : (e.type && e.type.name) || 'Exception';
+    let lines = 'Traceback (most recent call last):\n';
+    for(const fr of (e.tb || [])){
+      lines += '  File "' + (fr.file || '<string>') + '", line ' + fr.line + (fr.func ? ', in ' + fr.func : '') + '\n';
+      const src = (fr.line ? this.srcLineText(fr.line) : null);
+      if(src) lines += '    ' + src + '\n';
+    }
+    let emsg = e.msg || '';
+    if(tn === 'KeyError' && emsg && !/^['\"]/.test(emsg)) emsg = "'" + emsg + "'";
+    lines += tn + ': ' + emsg + '\n';
+    return lines;
+  }
+
   formatError(e){
     // [sznm] NeedNetSig（requests 重放挂起）不是 Python 异常——原样上抛，
     // 由宿主（pysam/pysandbox 重放循环）捕获处理
@@ -554,17 +573,7 @@ class Interp {
       return {ok: false, code: 1, error: '  File "<string>", line ' + (e.line || 1) + '\nSyntaxError: ' + e.msg + '\n'};
     }
     if(e instanceof PyErr){
-      let tn = typeof e.type === 'string' ? e.type : (e.type && e.type.name) || 'Exception';
-      let lines = 'Traceback (most recent call last):\n';
-      for(const fr of e.tb){
-        lines += '  File "' + (fr.file || '<string>') + '", line ' + fr.line + (fr.func ? ', in ' + fr.func : '') + '\n';
-        const src = (fr.line ? this.srcLineText(fr.line) : null);
-        if(src) lines += '    ' + src + '\n';
-      }
-      let emsg = e.msg || '';
-      if(tn === 'KeyError' && emsg && !/^['\"]/.test(emsg)) emsg = "'" + emsg + "'";
-      lines += tn + ': ' + emsg + '\n';
-      return {ok: false, code: 1, error: lines, written: this.fsTouched};
+      return {ok: false, code: 1, error: this.tbText(e), written: this.fsTouched};
     }
     // [v1.21.21] JS 运行时崩（非 Python 语义错误）：压栈出手机语义——
     // 真机栈是微信运行时混淆名（d.fn/appservice.app.js:148）对用户和
@@ -908,6 +917,11 @@ class Interp {
     if(e.cause) inst.attrs.set('__cause__', e.cause);
     if(e.context) inst.attrs.set('__context__', e.context);
     if(e.suppressContext) inst.attrs.set('__suppress_context__', true);
+    // [v1.21.63] e.__traceback__ 可遍历：每帧 (file, line, func) 元组，
+    // 定位异常时不必再靠探针打点
+    if(e.tb && e.tb.length){
+      inst.attrs.set('__traceback__', e.tb.map(fr => new Tup([fr.file || '<string>', fr.line, fr.func || '<module>'])));
+    }
     return inst;
   }
 
@@ -1558,7 +1572,11 @@ class Interp {
   cmpOne(op, a, b, line){
     switch(op){
       case '==': return pyEq(a, b);
-      case '!=': return !pyEq(a, b);
+      case '!=':
+        // [v1.21.63] ndarray 必须返回逐元素布尔数组（!pyEq 会把数组压成 false）
+        if(a && a.__ndarray && a.__ne__) return callValue(a.__ne__, [b], {}, line);
+        if(b && b.__ndarray && b.__ne__) return callValue(b.__ne__, [a], {}, line);
+        return !pyEq(a, b);
       case 'is': return a === b || (a === null && b === undefined) || (a === undefined && b === null);
       case 'is not': return !this.cmpOne('is', a, b, line);
       // [v1.21.47] 传 this：pyContains 需要 Interp 实例才能调 iterOf
@@ -1781,10 +1799,22 @@ function ndShapeOf(nested){ const s = []; let c = nested; while(Array.isArray(c)
 function ndFlatten(nested, out){ out = out || []; if(Array.isArray(nested)){ for(const x of nested) ndFlatten(x, out); } else out.push(nested); return out; }
 function ndSizeOf(shape){ return shape.reduce((a, b) => a * b, 1); }
 function ndStridesOf(shape){ const st = new Array(shape.length); let acc = 1; for(let i = shape.length - 1; i >= 0; i--){ st[i] = acc; acc *= shape[i]; } return st; }
-function ndNum(v){ return typeof v === 'number' ? v : (v === true ? 1 : v === false ? 0 : (v === null || v === undefined ? NaN : Number(v))); }
+function ndNum(v){
+  // [v1.21.63] 单元素/0 维 ndarray 自动解包成标量。此前 Number(ndarray)=NaN，
+  // 导致 V[t] = np.nanstd(seg, ddof=1) 这类「算标量→写回数组」全被存成 nan
+  if(v && v.__ndarray){
+    if(v.data.length === 1) return ndNum(v.data[0]);
+    if(v.data.length === 0) return NaN;
+    throw new PyErr('ValueError', 'only size-1 arrays can be converted to Python scalars');
+  }
+  return typeof v === 'number' ? v : (v === true ? 1 : v === false ? 0 : (v === null || v === undefined ? NaN : Number(v)));
+}
 function ndLooksInt(a){ for(const v of a) if(!Number.isInteger(v)) return false; return true; }
 
 function mkNd(shape, data, dtype){
+  // [v1.21.63] bool 数组内部存真布尔：repr/tolist 输出 True/False，掩码
+  // 语义也与 numpy 一致（此前存 1/0，打印成 [1 0 0] 且 ~ 走整数路径）
+  if(dtype === 'bool'){ data = data.map(v => !!v); }
   const nd = {__pyobj__: true, __ndarray: true, shape: shape.slice(), data: data, dtype: dtype || 'float64'};
   nd.size = ndSizeOf(nd.shape);
   nd.ndim = nd.shape.length;
@@ -1792,7 +1822,13 @@ function mkNd(shape, data, dtype){
   nd.__getitem__ = new PyNative('__getitem__', (a) => ndGetItem(nd, a[0], 0));
   nd.__setitem__ = new PyNative('__setitem__', (a) => { ndSetItem(nd, a[0], a[1], 0); return null; });
   nd.__len__ = new PyNative('__len__', () => nd.shape[0] || 0);
-  nd.__bool__ = new PyNative('__bool__', () => nd.size > 0 ? true : false);
+  // [v1.21.63] 真值必须看内容：size==1（含 0 维）取元素值判真，多元素按
+  // numpy 抛 ValueError。此前恒 size>0=true → if np.isnan(x) 守卫全失效
+  nd.__bool__ = new PyNative('__bool__', () => {
+    if(nd.data.length === 0) return false;
+    if(nd.data.length === 1) return pyTruth(nd.data[0]);
+    throw new PyErr('ValueError', 'The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()');
+  });
   nd.__repr__ = new PyNative('__repr__', () => ndRepr(nd));
   nd.__str__ = nd.__repr__;
   nd.__iter__ = new PyNative('__iter__', () => ndIter(nd));
@@ -1855,13 +1891,53 @@ function mkNd(shape, data, dtype){
     const f = cmps[k];
     nd[k] = new PyNative(k, (a) => ndZip(nd, a[0], f, 'bool'));
   }
+  // [v1.21.63] 位运算 / 逻辑运算：bool 或整数数组逐元素 & | ^ << >>，
+  // 布尔语义产出 bool（掩码 a & b、~mask 组合守卫都靠它）
+  const isBoolish = (o) => !!(o && o.__ndarray && (o.dtype === 'bool' || o.dtype === 'int64'));
+  const bitFn = (op) => (x, y) => {
+    const xb = (x === true || x === false), yb = (y === true || y === false);
+    const xn = xb ? (x ? 1 : 0) : x, yn = yb ? (y ? 1 : 0) : y;
+    if(op === '&') return (xn !== 0 && yn !== 0) ? 1 : 0;
+    if(op === '|') return (xn !== 0 || yn !== 0) ? 1 : 0;
+    if(op === '^') return ((xn !== 0) !== (yn !== 0)) ? 1 : 0;
+    if(op === '<<') return Math.trunc(xn) << Math.trunc(yn);
+    return Math.trunc(xn) >> Math.trunc(yn);
+  };
+  const bitops = {'__and__': '&', '__or__': '|', '__xor__': '^', '__lshift__': '<<', '__rshift__': '>>'};
+  for(const k in bitops){
+    const f = bitFn(bitops[k]);
+    const boolOut = (k === '__and__' || k === '__or__' || k === '__xor__');
+    nd[k] = new PyNative(k, (a) => {
+      const other = a[0];
+      if(!(isBoolish(nd) || isBoolish(other)) && (k !== '__and__' && k !== '__or__' && k !== '__xor__')){
+        throw new PyErr('TypeError', 'ufunc ' + k.slice(2, -2) + ' not supported for float arrays（先 astype(int64)）');
+      }
+      return ndZip(nd, other, f, boolOut ? (isBoolish(nd) && isBoolish(other) ? nd.dtype : 'int64') : 'int64');
+    });
+    if(!nd['__r' + k.slice(2)]) nd['__r' + k.slice(2)] = new PyNative('__r' + k.slice(2), (a) => ndZip(a[0], nd, (x, y) => f(y, x), boolOut ? 'int64' : 'int64'));
+  }
+  nd.__invert__ = new PyNative('__invert__', () => mkNd(nd.shape.slice(),
+    nd.data.map(v => (nd.dtype === 'bool' || typeof v === 'boolean') ? ((pyTruth(v)) ? false : true) : ~Math.trunc(v)),
+    (nd.dtype === 'bool') ? 'bool' : 'int64'));
+  nd.__neg__ = new PyNative('__neg__', () => mkNd(nd.shape.slice(), nd.data.map(v => -ndNum(v)), nd.dtype));
+  nd.__pos__ = new PyNative('__pos__', () => mkNd(nd.shape.slice(), nd.data.map(v => ndNum(v)), nd.dtype));
+  nd.__abs__ = new PyNative('__abs__', () => mkNd(nd.shape.slice(), nd.data.map(v => Math.abs(ndNum(v))), nd.dtype));
+  // [v1.21.63] 标量转换协议：float(arr) / int(arr) / int(0维)
+  nd.__float__ = new PyNative('__float__', () => ndNum(nd));
+  nd.__int__ = new PyNative('__int__', () => Math.trunc(ndNum(nd)));
+  nd.__index__ = nd.__int__;
   return nd;
 }
 
 function ndFromNested(nested, dtype){
   const shape = ndShapeOf(nested);
-  const data = ndFlatten(nested).map(ndNum);
-  return mkNd(shape, data, dtype || (ndLooksInt(data) ? 'int64' : 'float64'));
+  const flat = ndFlatten(nested);
+  // [v1.21.63] 布尔源数组必须落成 dtype='bool'：此前 Bool→1/0→int64，
+  // 于是 ~mask / mask&other 走整数位运算（~True 得 -2），掩码组合全废
+  let isBool = flat.length > 0;
+  for(const v of flat){ if(typeof v !== 'boolean'){ isBool = false; break; } }
+  const data = flat.map(ndNum);
+  return mkNd(shape, data, dtype || (isBool ? 'bool' : (ndLooksInt(data) ? 'int64' : 'float64')));
 }
 function ndScalar(v, dtype){
   const d = dtype || (typeof v === 'boolean' ? 'bool' : (Number.isInteger(v) ? 'int64' : 'float64'));
@@ -1885,7 +1961,8 @@ function ndPyList(nd){
   return ndToList(nd);
 }
 function ndRepr(nd){
-  const fmt = (v) => (typeof v === 'number' ? (Number.isInteger(v) ? String(v) : String(Math.round(v * 1e6) / 1e6)) : String(v));
+  const fmt = (v) => (typeof v === 'boolean' ? (v ? 'True' : 'False')
+    : typeof v === 'number' ? (Number.isInteger(v) ? String(v) : String(Math.round(v * 1e6) / 1e6)) : String(v));
   if(!nd.shape.length) return fmt(nd.data[0]);
   const build = (ax, base) => {
     const n = nd.shape[ax];
@@ -2049,6 +2126,11 @@ function ndBroadcastShape(a, b){
   return out;
 }
 function ndZip(a, b, fn, dtype){
+  // [v1.21.63] list/tuple 操作数自动升格（arr + [1,2,3] 这类广播写法）
+  if(Array.isArray(a)) a = ndFromNested(a);
+  else if(a && a.__tup) a = ndFromNested(a.a);
+  if(Array.isArray(b)) b = ndFromNested(b);
+  else if(b && b.__tup) b = ndFromNested(b.a);
   const isA = a && a.__ndarray, isB = b && b.__ndarray;
   if(!isA && !isB) return fn(ndNum(a), ndNum(b));
   const shape = ndBroadcastShape(a, b);
@@ -2098,7 +2180,7 @@ function ndStd(nd, ddof){
 function ndAstype(nd, t){
   const tn = pyStr(t);
   const isInt = /int|i\d|u\d/.test(tn), isBool = /bool/.test(tn);
-  const data = nd.data.map(v => isBool ? (v ? 1 : 0) : (isInt ? Math.trunc(v) : Number(v)));
+  const data = nd.data.map(v => isBool ? (pyTruth(v) ? true : false) : (isInt ? Math.trunc(ndNum(v)) : Number(ndNum(v))));
   return mkNd(nd.shape.slice(), data, isBool ? 'bool' : (isInt ? 'int64' : 'float64'));
 }
 

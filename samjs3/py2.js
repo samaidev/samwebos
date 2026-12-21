@@ -469,6 +469,9 @@ class Interp {
     this.modCache = o.modCache || new Map();
     // [v1.21.60] sys.modules：真表（用户/插件自注册模块的落地处）
     this.sysMods = o.sysMods || new PyDict();
+    // [v1.21.61] 真 sys.path：import 时按目录扫描工作区
+    // '' = 工作区根；plugins = 用户插件目录；site-packages = py_install 装的包
+    this.sysPath = (o.sysPath && o.sysPath.length) ? o.sysPath.slice() : ['', 'plugins', 'site-packages'];
     this.modEnv = null;
     this.lastExprVal = undefined;
   }
@@ -1030,13 +1033,20 @@ class Interp {
     const loadLocal = (fullName) => {
       let hit = null;
       if(this.wsLoader) hit = this.wsLoader(fullName);
+      // [v1.21.61] 按 sys.path 逐目录找（plugins/ 用户插件目录、site-packages/）
       if(!hit && this.fs){
         const base = fullName.replace(/\./g, '/');
-        const src = this.fs[base + '.py'];
-        if(src !== undefined) hit = {source: String(src), path: base + '.py'};
-        else {
-          const ini = this.fs[base + '/__init__.py'];
-          if(ini !== undefined) hit = {source: String(ini), path: base + '/__init__.py', isPkg: true};
+        const roots = (this.sysPath && this.sysPath.length) ? this.sysPath : [''];
+        for(const rt of roots){
+          const pre = rt ? String(rt).replace(/^\/+|\/+$/g, '') + '/' : '';
+          const f1 = this.fs[pre + base + '.py'];
+          if(f1 !== undefined){ hit = {source: String(f1), path: pre + base + '.py'}; break; }
+          const ini = this.fs[pre + base + '/__init__.py'];
+          if(ini !== undefined){ hit = {source: String(ini), path: pre + base + '/__init__.py', isPkg: true}; break; }
+        }
+        if(!hit){
+          const src = this.fs[base + '.py'];
+          if(src !== undefined) hit = {source: String(src), path: base + '.py'};
         }
       }
       if(!hit || !hit.source){

@@ -1586,6 +1586,9 @@ class Interp {
     this.modCache = o.modCache || new Map();
     // [v1.21.60] sys.modules：真表（用户/插件自注册模块的落地处）
     this.sysMods = o.sysMods || new PyDict();
+    // [v1.21.61] 真 sys.path：import 时按目录扫描工作区
+    // '' = 工作区根；plugins = 用户插件目录；site-packages = py_install 装的包
+    this.sysPath = (o.sysPath && o.sysPath.length) ? o.sysPath.slice() : ['', 'plugins', 'site-packages'];
     this.modEnv = null;
     this.lastExprVal = undefined;
   }
@@ -2147,13 +2150,20 @@ class Interp {
     const loadLocal = (fullName) => {
       let hit = null;
       if(this.wsLoader) hit = this.wsLoader(fullName);
+      // [v1.21.61] 按 sys.path 逐目录找（plugins/ 用户插件目录、site-packages/）
       if(!hit && this.fs){
         const base = fullName.replace(/\./g, '/');
-        const src = this.fs[base + '.py'];
-        if(src !== undefined) hit = {source: String(src), path: base + '.py'};
-        else {
-          const ini = this.fs[base + '/__init__.py'];
-          if(ini !== undefined) hit = {source: String(ini), path: base + '/__init__.py', isPkg: true};
+        const roots = (this.sysPath && this.sysPath.length) ? this.sysPath : [''];
+        for(const rt of roots){
+          const pre = rt ? String(rt).replace(/^\/+|\/+$/g, '') + '/' : '';
+          const f1 = this.fs[pre + base + '.py'];
+          if(f1 !== undefined){ hit = {source: String(f1), path: pre + base + '.py'}; break; }
+          const ini = this.fs[pre + base + '/__init__.py'];
+          if(ini !== undefined){ hit = {source: String(ini), path: pre + base + '/__init__.py', isPkg: true}; break; }
+        }
+        if(!hit){
+          const src = this.fs[base + '.py'];
+          if(src !== undefined) hit = {source: String(src), path: base + '.py'};
         }
       }
       if(!hit || !hit.source){
@@ -4896,6 +4906,87 @@ globalThis.__pyModules = {
     N('binomialvariate', (a) => { const n = Math.trunc(pyToNum(a[0])), pr = pyToNum(a[1]); let c = 0; for(let i = 0; i < n; i++) if(rnd() < pr) c++; return c; });
     return m;
   },
+  // [v1.21.61] samjs：用户插件傻瓜入口（注册 / 从文件加载 / 列插件）
+  samjs(iv){
+    const m = new PyModule('samjs');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const toMod = (name, obj) => {
+      const mod = new PyModule(String(name));
+      if(obj && obj.__pymod){ for(const [k, v] of obj.ns) mod.ns.set(k, v); return mod; }
+      if(obj && obj.__pydict){ for(const [, p] of obj.m) mod.ns.set(String(p[0]), p[1]); return mod; }
+      if(obj && obj.attrs){ for(const [k, v] of obj.attrs) mod.ns.set(k, v); return mod; }   // SimpleNamespace
+      if(obj && typeof obj === 'object' && !Array.isArray(obj)){
+        for(const k of Object.keys(obj)) if(!k.startsWith('__')) mod.ns.set(k, obj[k]);
+      }
+      return mod;
+    };
+    N('register', (a) => {
+      const name = pyStr(a[0]);
+      const mod = toMod(name, a.length > 1 ? a[1] : null);
+      iv.modCache.set(name, mod);
+      iv.regSysMod(name, mod);
+      if(iv.sysMods && iv.sysMods.m) iv.sysMods.m.set(hashKey(name), [name, mod]);
+      return mod;
+    });
+    N('unregister', (a) => {
+      const name = pyStr(a[0]);
+      iv.modCache.delete(name);
+      if(iv.sysMods && iv.sysMods.m) iv.sysMods.m.delete(hashKey(name));
+      return true;
+    });
+    N('modules', () => Object.keys(globalThis.__pyModules || {}).sort());
+    N('registered', () => {
+      const out = [];
+      if(iv.sysMods && iv.sysMods.m) for(const [, p] of iv.sysMods.m) out.push(p[0]);
+      return out;
+    });
+    // 从工作区文件加载并注册：samjs.load('plugins/x.py', 'x')
+    N('load', (a) => {
+      const path = pyStr(a[0]).replace(/^\/+/, '');
+      const src = iv.fs ? iv.fs[path] : undefined;
+      if(src === undefined) throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + path + "'");
+      let name = a.length > 1 ? pyStr(a[1]) : path.split('/').pop().replace(/\.py$/, '');
+      const mod = new PyModule(name);
+      iv.modCache.set(name, mod);
+      const sub = iv.spawnChild ? iv.spawnChild() : new globalThis.__pyInterp({
+        out: () => {}, err: () => {}, fs: iv.fs, wsLoader: iv.wsLoader, modCache: iv.modCache,
+        sysMods: iv.sysMods, sysPath: iv.sysPath
+      });
+      if(sub.__modInit === undefined) sub.__modInit = { name: name, package: '' };
+      const r = sub.runTop(String(src));
+      if(r && r.ok === false){
+        iv.modCache.delete(name);
+        throw new PyErr('ImportError', "加载 '" + path + "' 失败: " + String(r.error || '').split('\n').filter(x => x.trim()).slice(-1)[0]);
+      }
+      for(const [k, v] of sub.modEnv.v) mod.ns.set(k, v);
+      mod.ns.set('__name__', name);
+      mod.ns.set('__file__', path);
+      iv.regSysMod(name, mod);
+      if(iv.sysMods && iv.sysMods.m) iv.sysMods.m.set(hashKey(name), [name, mod]);
+      return mod;
+    });
+    N('plugins', () => {
+      const out = [];
+      if(iv.fs) for(const k of Object.keys(iv.fs)){
+        if(/^plugins\/.+\.py$/.test(k)) out.push(k);
+        else if(/^plugins\/[^/]+\/__init__\.py$/.test(k)) out.push(k);
+      }
+      return out.sort();
+    });
+    N('path', (a) => {
+      if(a.length && a[0] != null){ const p = pyStr(a[0]).replace(/^\/+|\/+$/g, ''); if(iv.sysPath.indexOf(p) < 0) iv.sysPath.push(p); }
+      return iv.sysPath;
+    });
+    N('reload', (a) => {
+      const nm = pyStr(a[0]);
+      iv.modCache.delete(nm);
+      if(iv.sysMods && iv.sysMods.m) iv.sysMods.m.delete(hashKey(nm));
+      return iv.importModule(nm, 0);
+    });
+    m.ns.set('__name__', 'samjs');
+    m.ns.set('VERSION', '1.21.61');
+    return m;
+  },
   // [v1.21.60] importlib：动态导入 / 重载，配合 sys.modules 做用户级扩展
   importlib(iv){
     const m = new PyModule('importlib');
@@ -4916,7 +5007,56 @@ globalThis.__pyModules = {
       if(iv.sysMods && iv.sysMods.m) iv.sysMods.m.delete(hashKey(nm));
       return iv.importModule(nm, 0);
     });
-    N('find_spec', () => null);
+    // [v1.21.61] importlib.util：从任意工作区文件按 CPython 三段式加载
+    //   spec = spec_from_file_location('m', 'plugins/m.py')
+    //   mod = module_from_spec(spec); spec.loader.exec_module(mod)
+    const util = new PyModule('importlib.util');
+    const U = (n, f) => util.ns.set(n, new PyNative(n, f));
+    U('spec_from_file_location', (a) => {
+      const name = pyStr(a[0]);
+      const path = pyStr(a[1]).replace(/^\/+/, '');
+      const src = iv.fs ? iv.fs[path] : undefined;
+      if(src === undefined) return null;
+      const spec = {
+        __pyobj__: true, name: name, origin: path, has_location: true,
+        loader: {
+          __pyobj__: true,
+          exec_module: new PyNative('exec_module', (b) => {
+            const mod = b[0];
+            const sub = new globalThis.__pyInterp({
+              out: () => {}, err: () => {}, fs: iv.fs, wsLoader: iv.wsLoader,
+              modCache: iv.modCache, sysMods: iv.sysMods, sysPath: iv.sysPath
+            });
+            sub.__modInit = { name: name, package: '' };
+            const r = sub.runTop(String(src));
+            if(r && r.ok === false){
+              throw new PyErr('ImportError', "exec_module '" + path + "' 失败: " + String(r.error || '').split('\n').filter(x => x.trim()).slice(-1)[0]);
+            }
+            for(const [k, v] of sub.modEnv.v){
+              if(k === '__name__' || k === '__builtins__') continue;
+              if(mod && mod.ns) mod.ns.set(k, v);
+            }
+            if(mod && mod.ns){ mod.ns.set('__name__', name); mod.ns.set('__file__', path); }
+            iv.modCache.set(name, mod);
+            iv.regSysMod(name, mod);
+            return null;
+          }),
+        },
+      };
+      return spec;
+    });
+    U('module_from_spec', (a) => {
+      const spec = a[0];
+      const mod = new PyModule((spec && spec.name) || 'module');
+      if(spec && spec.origin) mod.ns.set('__file__', spec.origin);
+      return mod;
+    });
+    U('find_spec', (a) => {
+      const name = pyStr(a[0]);
+      if((globalThis.__pyModules || {})[name]) return { __pyobj__: true, name: name, origin: 'builtin' };
+      return null;
+    });
+    m.ns.set('util', util);
     m.ns.set('__name__', 'importlib');
     return m;
   },
@@ -7080,7 +7220,8 @@ globalThis.__pyModules = {
       e.val = c;
       throw e;
     }));
-    m.ns.set('path', []);
+    // [v1.21.61] 真 sys.path（与解释器共享，append 后立即影响 import）
+    m.ns.set('path', iv.sysPath || (iv.sysPath = ['', 'plugins', 'site-packages']));
     // [v1.21.60] 真 sys.modules（共享解释器实表）：用户 sys.modules['x']=m 生效
     m.ns.set('modules', iv.sysMods || (iv.sysMods = new PyDict()));
     return m;

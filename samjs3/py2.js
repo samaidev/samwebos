@@ -23,19 +23,42 @@ function PyModule(name){ this.__pymod = true; this.name = name; this.ns = new Ma
 function PyBound(obj, fn){ this.__bound = true; this.obj = obj; this.fn = fn; }
 function PyBytes(b){ this.__pybytes = true; this.b = b; }
 
+// [v1.21.46] 按 CPython 真实层级书写（父 → 直接子）。此前 ZeroDivisionError
+// 等直接挂在 Exception 下、ArithmeticError/LookupError 反被当叶子，
+// except Exception 兜底对它们全部失效（实盘脚本必炸）。
 const BUILTIN_EXC = {
   BaseException: ['Exception','SystemExit','KeyboardInterrupt','GeneratorExit'],
-  Exception: ['TypeError','ValueError','KeyError','IndexError','AttributeError','NameError',
-    'ZeroDivisionError','FileNotFoundError','FileExistsError','PermissionError','OSError','IOError',
-    'StopIteration','RuntimeError','RecursionError','NotImplementedError','AssertionError','EOFError',
-    'ImportError','ModuleNotFoundError','OverflowError','ArithmeticError','LookupError',
-    'UnicodeError','UnicodeDecodeError','TimeoutError','MemoryError','BlockingIOError','IndentationError','SyntaxError','UnicodeEncodeError'],
+  Exception: ['TypeError','ValueError','AttributeError','NameError','OSError',
+    'ArithmeticError','LookupError','StopIteration','RuntimeError','ImportError',
+    'AssertionError','EOFError','UnicodeError','MemoryError','SyntaxError',
+    'IndentationError','DeprecationWarning'],
+  ValueError: ['JSONDecodeError'],
+  ArithmeticError: ['ZeroDivisionError','OverflowError','FloatingPointError'],
+  LookupError: ['KeyError','IndexError'],
+  OSError: ['FileNotFoundError','FileExistsError','PermissionError','TimeoutError',
+    'BlockingIOError','ConnectionError','IsADirectoryError','NotADirectoryError',
+    'InterruptedError','ProcessLookupError'],
+  ImportError: ['ModuleNotFoundError'],
+  UnicodeError: ['UnicodeDecodeError','UnicodeEncodeError','UnicodeTranslateError'],
+  RuntimeError: ['RecursionError','NotImplementedError'],
 };
-// 展开继承链: 子 → [父链]
+// 子名 → 直接父名数组（多父累积）。[v1.21.46] 此前该表把「父→子」直接当
+// 「子→[父]」写入后又被当父表遍历，语义混淆导致层级链根本没建起来。
 const EXC_PARENTS = {};
 for(const parent of Object.keys(BUILTIN_EXC)){
   EXC_PARENTS[parent] = EXC_PARENTS[parent] || [];
-  for(const child of BUILTIN_EXC[parent]) EXC_PARENTS[child] = [parent];
+  for(const child of BUILTIN_EXC[parent]){
+    const arr = EXC_PARENTS[child] || (EXC_PARENTS[child] = []);
+    if(arr.indexOf(parent) < 0) arr.push(parent);
+  }
+}
+// 名字 → 首父（构造类 base 引用链用）
+const EXC_FIRST_PARENT = {};
+EXC_FIRST_PARENT['BaseException'] = null;
+EXC_FIRST_PARENT['Exception'] = 'BaseException';
+for(const nm of Object.keys(EXC_PARENTS)){
+  const ps = EXC_PARENTS[nm];
+  if(ps && ps.length && EXC_FIRST_PARENT[nm] === undefined) EXC_FIRST_PARENT[nm] = ps[0];
 }
 
 function typeName(v){
@@ -43,6 +66,7 @@ function typeName(v){
   if(typeof v === 'boolean') return 'bool';
   if(typeof v === 'number') return Number.isInteger(v) ? 'int' : 'float';
   if(typeof v === 'string') return 'str';
+  if(v && v.__ndarray) return 'ndarray'; // [v1.21.55]
   if(Array.isArray(v)) return 'list';
   if(v && v.__tup) return 'tuple';
   if(v && v.__pydict) return 'dict';
@@ -56,6 +80,8 @@ function typeName(v){
   if(v && v.__bound) return 'method';
   if(v && v.__pybytes) return 'bytes';
   if(v && v.__deque) return 'deque';
+  // [v1.21.47] 迭代器此前落到 'object'（list(iter(x)) → TypeError 的直接原因）
+  if(v && v.__isiter) return 'iterator';
   return 'object';
 }
 
@@ -68,6 +94,11 @@ function hashKey(v){
   if(v && v.__pybytes) return 'b:' + v.b.join(',');
   if(v && v.__pyinst){
     // 支持自定义 __hash__/__eq__? 简化: 对象恒等
+    return 'o:' + (v.__id || (v.__id = nextObjId()));
+  }
+  // [v1.21.45] __pyobj__ 宿主对象哈希（enum 成员 __hash__ / 对象恒等）
+  if(v && v.__pyobj__){
+    if(v.__hash__ && v.__hash__.__native) return 'h:' + pyStr(callValue(v.__hash__, [], {}, 0));
     return 'o:' + (v.__id || (v.__id = nextObjId()));
   }
   throw new PyErr('TypeError', "unhashable type: '" + typeName(v) + "'");
@@ -99,6 +130,12 @@ function pyEq(a, b){
     if(f) return pyTruth(callValue(bindMethod(a, f), [b], {}, 0));
     return a === b;
   }
+  // [v1.21.55] ndarray 相等：返回布尔数组（numpy 语义）
+  if(a && a.__ndarray && a.__eq__) return callValue(a.__eq__, [b], {}, 0);
+  if(b && b.__ndarray && b.__eq__) return callValue(b.__eq__, [a], {}, 0);
+  // [v1.21.45] __pyobj__ 宿主对象相等（Fraction/Decimal 等）
+  if(a && a.__pyobj__ && a.__eq__ && a.__eq__.__native) return pyTruth(callValue(a.__eq__, [b], {}, 0));
+  if(b && b.__pyobj__ && b.__eq__ && b.__eq__.__native) return pyTruth(callValue(b.__eq__, [a], {}, 0));
   if(a && a.__pyrange && b && a.__pyrange === b.__pyrange) return a.start === b.start && a.stop === b.stop && a.step === b.step;
   return a === b;
 }
@@ -119,6 +156,15 @@ function pyTruth(v){
     if(l) return pyToNum(callValue(bindMethod(v, l), [], {}, 0)) > 0;
     return true;
   }
+  // [v1.21.45] __pyobj__ 宿主对象真值
+  if(v && v.__pyobj__){
+    if(v.__bool__ && v.__bool__.__native) return pyTruth(callValue(v.__bool__, [], {}, 0));
+    if(v.__len__){
+      if(v.__len__.__native) return pyToNum(callValue(v.__len__, [], {}, 0)) > 0;
+      if(typeof v.__len__ === 'function') return pyToNum(v.__len__()) > 0;
+    }
+    return true;
+  }
   return true;
 }
 function pyToNum(v){
@@ -127,6 +173,11 @@ function pyToNum(v){
   if(v && v.__pyinst){
     const f = lookupClass(v.cls, '__int__') || lookupClass(v.cls, '__index__');
     if(f) return pyToNum(callValue(bindMethod(v, f), [], {}, 0));
+  }
+  // [v1.21.45] __pyobj__ 宿主对象转数字（Decimal/Fraction __float__/__int__）
+  if(v && v.__pyobj__){
+    const f = (v.__int__ && v.__int__.__native) ? v.__int__ : ((v.__float__ && v.__float__.__native) ? v.__float__ : ((v.__index__ && v.__index__.__native) ? v.__index__ : null));
+    if(f) return pyToNum(callValue(f, [], {}, 0));
   }
   throw new PyErr('TypeError', "无法把 " + pyRepr(v) + " 转为数字");
 }
@@ -175,15 +226,51 @@ function lookupClass(cls, name){
 }
 function bindMethod(inst, fn){
   if(fn instanceof PyFunc) return new PyBound(inst, fn);
+  // [v1.21.22] PyNative 也绑 self（与 getAttr 访问路径同语义）：
+  // 此前 binop/pyEq/ordCmp 里 lookupClass 拿到 PyNative 后直接
+  // callValue([operand]) —— self 丢失 → dunder 实现里读不到实例
+  // （datetime 算术/比较全崩的根因之一）。
+  if(fn instanceof PyNative) return new PyNative(fn.name, (a, kw) => fn.fn([inst].concat(a || []), kw));
   return fn;
 }
 function getAttr(obj, name, iv){
+  // [v1.21.46] 异常实例的 __cause__/__context__/__suppress_context__ 恒可读
+  // （无则 None）——raise X from e 之外，库里的 e.__cause__ 直取不该崩
+  if(obj && obj.__pyinst && (name === '__cause__' || name === '__context__' ||
+     name === '__suppress_context__' || name === '__traceback__')){
+    if(obj.attrs.has(name)) return obj.attrs.get(name);
+    if(name === '__suppress_context__') return false;
+    return null;
+  }
+  // [v1.21.44] PyNative 可挂属性（上游同步：chain.from_iterable 等命名空间成员）
+  if(obj && obj.__native && obj.attrs && obj.attrs.has(name)) return obj.attrs.get(name);
+  // [v1.21.44] __pyobj__ 宿主对象（zipfile/hmac/http 工厂产物）：
+  // PyNative 成员直返，普通字段直读
+  if(obj && obj.__pyobj__){
+    if(Object.prototype.hasOwnProperty.call(obj, name)){
+      const v = obj[name];
+      if(v !== undefined) return v;
+    }
+    throw new PyErr('AttributeError', "object has no attribute '" + name + "'");
+  }
+  // [v1.21.21] 通用 __class__（实例→类对象；类→元类名 'type'）——
+  // print(x.__class__.__name__) 是 AI 生成代码的调试惯用式。
+  if(name === '__class__'){
+    if(obj && obj.__pyinst) return obj.cls;
+    if(obj && obj.__pyclass) return 'type';
+  }
   if(obj && obj.__pyinst){
     if(obj.attrs.has(name)) return obj.attrs.get(name);
     const m = lookupClass(obj.cls, name);
     if(m !== null){
-      if(m instanceof PyFunc) return new PyBound(obj, m);
+      // [v1.21.55] staticmethod 不绑 self；classmethod 绑到类；property 调 fget
+      if(m instanceof PyFunc){
+        if(m.__staticmethod) return m;
+        if(m.__classmethod) return new PyNative(name, (a, kw) => callValue(m, [obj.cls].concat(a), kw || {}, 0));
+        return new PyBound(obj, m);
+      }
       if(m instanceof PyNative) return new PyNative(name, (a, kw) => m.fn([obj].concat(a), kw)); // 类方法原生函数自动绑定 self
+      if(m && m.__property) return m.fget ? callValue(m.fget, [obj], {}, 0) : null;
       return m;
     }
     // 类级描述符/property 不支持
@@ -205,12 +292,53 @@ function getAttr(obj, name, iv){
     throw new PyErr('AttributeError', "'super' object has no attribute '" + name + "'");
   }
   if(obj && obj.__pymod){
+    // [v1.21.43] 模块 dunder：__name__ 全限定名；__package__ 包上下文
+    // （包自身=全名，普通模块=父包名）——相对导入解析的依据。
+    if(name === '__name__') return obj.name;
+    if(name === '__package__'){
+      if(obj.__ispkg) return obj.name;
+      const di = obj.name.lastIndexOf('.');
+      return di > 0 ? obj.name.slice(0, di) : '';
+    }
+    if(name === '__file__') return (obj.name.replace(/\./g, '/')) + (obj.__ispkg ? '/__init__.py' : '.py');
     if(obj.ns.has(name)) return obj.ns.get(name);
+    // [v1.21.43] 子模块属性兜底：import pkg.sub 后 pkg.sub 可见（引擎
+    // importModule 已注册 modCache；此处按全名查缓存并挂回 ns）
+    if(iv && iv.modCache && iv.modCache.has(obj.name + '.' + name)){
+      const sm = iv.modCache.get(obj.name + '.' + name);
+      obj.ns.set(name, sm);
+      return sm;
+    }
     throw new PyErr('AttributeError', "module '" + obj.name + "' has no attribute '" + name + "'");
   }
   if(obj && obj.__pyclass){
-    if(obj.ns.has(name)) return obj.ns.get(name);
+    if(obj.ns.has(name)){
+      const cv = obj.ns.get(name);
+      // [v1.21.55] classmethod：经类访问时绑到类自身
+      if(cv instanceof PyFunc && cv.__classmethod)
+        return new PyNative(name, (a, kw) => callValue(cv, [obj].concat(a), kw || {}, 0));
+      return cv;
+    }
     if(obj.base){ const m = lookupClass(obj.base, name); if(m !== null) return m; }
+    // [v1.21.21] 内置类 __name__（str/int/list...）：AI 生成代码高频用
+    // type(x).__name__/str.__name__，此前「type object 'str' has no
+    // attribute '__name__'」（用户实拍报错）。
+    if(name === '__name__') return obj.name;
+    if(name === '__base__') return obj.base || null;
+    // [v1.21.46] __mro__ / __dict__ 此前是恒 null 的占位（len()/in 直接 TypeError）
+    if(name === '__mro__'){
+      const chain = []; let c = obj; let g = 0;
+      while(c && g++ < 32){ chain.push(c); c = c.base || null; }
+      return chain;
+    }
+    if(name === '__dict__'){
+      const d = new PyDict();
+      for(const [k, v] of obj.ns) d.m.set(hashKey(k), [k, v]);
+      return d;
+    }
+    if(name === '__qualname__') return obj.name;
+    if(name === '__doc__') return obj.ns.has('__doc__') ? obj.ns.get('__doc__') : null;
+    if(name === '__bases__') return obj.base ? [obj.base] : [];
     throw new PyErr('AttributeError', "type object '" + obj.name + "' has no attribute '" + name + "'");
   }
   return globalThis.__pyBuiltinAttr(obj, name, iv);
@@ -224,6 +352,8 @@ function setAttr(obj, name, val, iv){
   }
   if(obj && obj.__pymod){ obj.ns.set(name, val); return; }
   if(obj && obj.__pyclass){ obj.ns.set(name, val); return; }
+  // [v1.21.45] __pyobj__ 宿主对象属性写（argparse ns / threading 等）
+  if(obj && obj.__pyobj__){ obj[name] = val; return; }
   throw new PyErr('AttributeError', "'" + typeName(obj) + "' object has no attribute '" + name + "'");
 }
 
@@ -257,6 +387,13 @@ function pyRepr(v, depth){
   if(v && v.__native) return '<built-in function ' + v.name + '>';
   if(v && v.__bound) return '<bound method ' + (v.fn.name || '?') + '>';
   if(v && v.__pyclass) return "<class '" + v.name + "'>";
+  // [v1.21.47] 迭代器 repr（此前 [object Object]）
+  if(v && v.__isiter){
+    const src = typeName(v.__iterroot || {});
+    const nm2 = (src && src !== 'object') ? src + '_iterator' : 'iterator';
+    let id2 = 0; try { id2 = v.__id || (v.__id = (Math.floor(Math.random() * 0xfffff) + 0x55555555)); } catch(eI){ id2 = 0; }
+    return '<' + nm2 + ' object at 0x' + (id2 >>> 0).toString(16) + '>';
+  }
   if(v && v.__pymod) return "<module '" + v.name + "'>";
   if(v && v.__pyinst){
     const m = lookupClass(v.cls, '__repr__') || lookupClass(v.cls, '__str__');
@@ -266,6 +403,11 @@ function pyRepr(v, depth){
       return typeof s === 'string' ? s : pyStr(s);
     }
     return '<' + v.cls.name + ' object>';
+  }
+  // [v1.21.45] __pyobj__ 宿主对象 repr
+  if(v && v.__pyobj__){
+    const rm = (v.__repr__ && v.__repr__.__native) ? v.__repr__ : ((v.__str__ && v.__str__.__native) ? v.__str__ : null);
+    if(rm){ const s = callValue(rm, [], {}, null); return typeof s === 'string' ? s : pyStr(s); }
   }
   if(v && v.__named){
     return v.name + '(' + v.fields.map(f => f + '=' + pyRepr(v.attrs.get(f), 1)).join(', ') + ')';
@@ -288,6 +430,11 @@ function pyStr(v){
       return typeof s === 'string' ? s : pyStr(s);
     }
   }
+  // [v1.21.45] __pyobj__ 宿主对象 str（UUID/Decimal/Fraction/Path 等）
+  if(v && v.__pyobj__){
+    const sm = (v.__str__ && v.__str__.__native) ? v.__str__ : ((v.__repr__ && v.__repr__.__native) ? v.__repr__ : null);
+    if(sm){ const s = callValue(sm, [], {}, null); return typeof s === 'string' ? s : pyStr(s); }
+  }
   if(typeof v === 'string') return v;
   return pyRepr(v, 0);
 }
@@ -303,11 +450,23 @@ class Interp {
     this.argv = (o.argv && o.argv.length ? o.argv : ['main.py']).slice();
     this.fs = Object.assign({}, o.fs || {});
     this.fsTouched = {};
+    // [sznm] 步数预算（防 while True 卡死手机主线程；50M 步≈30-60s 上限）
+    this.stepBudget = (o.stepBudget === undefined ? Infinity : (o.stepBudget || Infinity));   // [samjs] 未指定=不限（浏览器/worker 侧不设上限）
+    this.steps = 0;
+    // [sznm] 宿主注入位：NeedNetSig 挂起信号类 + 本地模块加载器
+    this.NeedNetSig = o.NeedNetSig || null;
+    this.wsLoader = o.wsLoader || null;
     this.replMode = !!o.repl;
     this.session = o.session || null;
     this.depth = 0;
     this.currentErr = null;
-    this.modCache = new Map();
+    // [v1.21.58] traceback 行号支持：活动调用栈 + 当前执行行 + 源码行表
+    this.tb = [];          // [{func, line}] 由 callValue 压/弹
+    this.curLine = 0;      // 当前正在执行的语句行号
+    this.srcLines = [];    // 源码按行切分，用于 traceback 回显源码行
+    // [v1.21.43] modCache 可由宿主传入共享（本地模块子解释器与主解释器
+    // 同缓存——circ_a↔circ_b 循环导入此前各自缓存互不见 → 无限递归）
+    this.modCache = o.modCache || new Map();
     this.modEnv = null;
     this.lastExprVal = undefined;
   }
@@ -328,11 +487,20 @@ class Interp {
   }
 
   runTop(code, isReplBlock){
+    // [v1.21.58] 保存源码行表（traceback 回显用）
+    this.srcLines = String(code == null ? '' : code).split('\n');
+    this.curLine = 0;
+    this.tb.length = 0;
     let prog;
     try { prog = parsePy(lexPy(code)); }
     catch(e){
       if(e instanceof LexErr){
-        return {ok: false, code: 1, error: '  File "<string>", line ' + (e.line || 1) + '\n' + (e.msg.startsWith('invalid') || e.msg.startsWith('unindent') ? 'IndentationError: ' : 'SyntaxError: ') + e.msg + '\n'};
+        // [v1.21.58] 语法错误也回显出错源码行
+        const ln = e.line || 1;
+        const stx = this.srcLineText(ln);
+        return {ok: false, code: 1, error: '  File "<string>", line ' + ln + '\n'
+          + (stx ? '    ' + stx + '\n' : '')
+          + (e.msg.startsWith('invalid') || e.msg.startsWith('unindent') ? 'IndentationError: ' : 'SyntaxError: ') + e.msg + '\n'};
       }
       throw e;
     }
@@ -341,7 +509,14 @@ class Interp {
       this.modEnv = new Env(null);
       this.builtinsEnv = new Env(null);
       globalThis.__pyInstallBuiltins(this, this.builtinsEnv);
-      this.builtinsEnv.setLocal('__name__', '__main__');
+      // [v1.21.43] 本地模块子解释器：__modInit 预置模块身份（相对导入/
+      // __main__ guard 依据）；普通执行仍是 __main__
+      if(this.__modInit){
+        this.builtinsEnv.setLocal('__name__', this.__modInit.name);
+        this.builtinsEnv.setLocal('__package__', this.__modInit.package);
+      } else {
+        this.builtinsEnv.setLocal('__name__', '__main__');
+      }
       this.modEnv.parent = this.builtinsEnv; // 内建名解析
       if(this.session) this.session.env = this.modEnv;
     }
@@ -360,11 +535,15 @@ class Interp {
       }
       return {ok: true, code: 0, written: this.fsTouched};
     } catch(e){
+      this.captureTb(e);   // [v1.21.58] 顶层语句错误也要带行号
       return this.formatError(e);
     }
   }
 
   formatError(e){
+    // [sznm] NeedNetSig（requests 重放挂起）不是 Python 异常——原样上抛，
+    // 由宿主（pysam/pysandbox 重放循环）捕获处理
+    if(e && e.__neednet) throw e;
     if(e instanceof RetS) return {ok: true, code: 0, written: this.fsTouched};
     if(e instanceof LexErr){
       return {ok: false, code: 1, error: '  File "<string>", line ' + (e.line || 1) + '\nSyntaxError: ' + e.msg + '\n'};
@@ -372,15 +551,26 @@ class Interp {
     if(e instanceof PyErr){
       let tn = typeof e.type === 'string' ? e.type : (e.type && e.type.name) || 'Exception';
       let lines = 'Traceback (most recent call last):\n';
-      for(const fr of e.tb) lines += '  File "' + (fr.file || '<string>') + '", line ' + fr.line + (fr.func ? ', in ' + fr.func : '') + '\n';
-      lines += tn + ': ' + (e.msg || '') + '\n';
+      for(const fr of e.tb){
+        lines += '  File "' + (fr.file || '<string>') + '", line ' + fr.line + (fr.func ? ', in ' + fr.func : '') + '\n';
+        const src = (fr.line ? this.srcLineText(fr.line) : null);
+        if(src) lines += '    ' + src + '\n';
+      }
+      let emsg = e.msg || '';
+      if(tn === 'KeyError' && emsg && !/^['\"]/.test(emsg)) emsg = "'" + emsg + "'";
+      lines += tn + ': ' + emsg + '\n';
       return {ok: false, code: 1, error: lines, written: this.fsTouched};
     }
-    return {ok: false, code: 1, error: '引擎内部错误: ' + (e && e.message || e) + (e && e.stack ? ' @' + e.stack.split('\n').slice(1, 4).map(x => x.trim().slice(0, 60)).join(' | ') : '') + '\n', written: this.fsTouched};
+    // [v1.21.21] JS 运行时崩（非 Python 语义错误）：压栈出手机语义——
+    // 真机栈是微信运行时混淆名（d.fn/appservice.app.js:148）对用户和
+    // 模型都无意义，只保留 JS 消息本体 + 一行指引。
+    return {ok: false, code: 1, error: '引擎内部错误: ' + (e && e.message || e) + '\n（非源码语法问题，重试通常无效；请简化代码或改用其他实现）\n', written: this.fsTouched};
   }
 
   /* --- 语句执行 --- */
   exec(st, env){
+    // [v1.21.58] 每条语句执行前记录行号（traceback 定位）
+    if(st && st.line) this.curLine = st.line;
     switch(st.t){
       case 'yield': {
         const yv = st.e ? this.eval(st.e, env) : null;
@@ -444,15 +634,27 @@ class Interp {
         return;
       }
       case 'class': {
-        const base = st.bases.length ? this.eval(st.bases[0], this.modEnv) : null;
+        // [v1.21.49] 基类表达式必须用当前帧 env 求值。此前写死 this.modEnv，
+        // 导致函数内 `class B(A)` 查不到同作用域的局部类 A
+        //（NameError: name 'A' is not defined）。
+        const base = st.bases.length ? this.eval(st.bases[0], env) : null;
         if(base && !(base instanceof PyClass)) throw new PyErr('TypeError', '类基类必须是类对象');
         const cls = new PyClass(st.name, base && base.__pyclass ? base : null);
-        const cenv = new Env(this.modEnv); // 类体内可见全局/内建
+        // 类体作用域父链：当前帧（可读到外层局部）→ 全局
+        const cenv = new Env(env);
         cenv.v.set('__name__', st.name);
         this.execBlock(st.body, cenv);
         for(const [k2, v2] of cenv.v) if(v2 instanceof PyFunc) v2.__inClass = cls; // super() 支持
         cls.ns = cenv.v;
-        env.setGlobalAware(st.name, cls, this.modEnv);
+        // [v1.21.45] 类装饰器（@dataclass/@unique 等）——参照 def 路径
+        let clsVal = cls;
+        if(st.decos && st.decos.length){
+          for(const d of st.decos){
+            const dv = this.eval(d, env);
+            clsVal = callValue(dv, [clsVal], {}, 0) || clsVal;
+          }
+        }
+        env.setGlobalAware(st.name, clsVal, this.modEnv);
         return;
       }
       case 'ret': throw new RetS(st.e ? this.eval(st.e, env) : null);
@@ -462,7 +664,25 @@ class Interp {
           throw new PyErr('RuntimeError', 'No active exception to re-raise');
         }
         const v = this.eval(st.e, env);
-        throw this.makeExc(v, st.line);
+        const errObj = this.makeExc(v, st.line);
+        // [v1.21.46] raise X from e → __cause__（并置 __suppress_context__）
+        if(st.cause){
+          let cv = this.eval(st.cause, env);
+          // [v1.21.46] except 块里绑定的 e 可能是 PyErr 信号（e.val 为实例），
+          // 统一归一成 PyInstance 再挂 __cause__
+          if(cv && cv.__pyerr && !cv.__pyinst) cv = (cv.val && cv.val.__pyinst) ? cv.val : this.excInstance(cv);
+          if(cv && cv.__pyerr && cv.__pyinst) cv = cv.val;
+          errObj.cause = (cv && cv.__pyinst) ? cv : this.excInstance(this.makeExc(cv, st.line));
+          errObj.suppressContext = true;
+          // except 块绑定的是 e.val（原始实例），cause 必须同时写进该实例
+          if(v && v.__pyinst){
+            v.attrs.set('__cause__', errObj.cause);
+            v.attrs.set('__suppress_context__', true);
+          }
+        } else if(this.currentErr && errObj !== this.currentErr){
+          errObj.context = this.excInstance(this.currentErr);
+        }
+        throw errObj;
       }
       case 'try': {
         try {
@@ -473,7 +693,17 @@ class Interp {
             if(e instanceof PyErr){
               for(const ex of st.excepts){
                 if(!ex.type || this.excMatch(e, this.eval(ex.type, env))){
-                  if(ex.name) env.setLocal(ex.name, e.val !== undefined ? e.val : e);
+                  // [v1.21.43] except as e 绑真实异常实例：内建异常引擎内部
+                  // 是 PyErr 信号对象（非 PyInstance）——此前直接绑信号，
+                  // type(e).__name__ 得 'object'、e.args 缺失（AI 调试惯用式
+                  // 全崩）。现在按需包装成对应内建异常类的实例。
+                  if(ex.name){
+                    let bindVal = e.val;
+                    if(bindVal === undefined || bindVal === null || bindVal === e){
+                      bindVal = this.excInstance(e);
+                    }
+                    env.setLocal(ex.name, bindVal);
+                  }
                   this.currentErr = e;
                   this.execBlock(ex.body, env);
                   this.currentErr = null;
@@ -494,7 +724,7 @@ class Interp {
           const item = st.items[idx];
           const obj = this.eval(item.e, env);
           let val = obj;
-          const bindM = (x) => (x instanceof PyFunc || x instanceof PyNative) && !(x.__staticmethod) ? new PyBound(obj, x) : x;
+          const bindM = (x) => (obj && obj.__pyobj__) ? x : ((x instanceof PyFunc || x instanceof PyNative) && !(x.__staticmethod) ? new PyBound(obj, x) : x);
           const em = this.tryAttr(obj, '__enter__');
           if(em) val = callValue(bindM(em), [], {}, 0);
           if(item.name) env.setGlobalAware(item.name, val, this.modEnv);
@@ -550,17 +780,46 @@ class Interp {
       }
       case 'import': {
         const mod = this.importModule(st.mod, st.line);
-        env.setGlobalAware(st.as || st.mod.split('.')[0], mod, this.modEnv);
+        if(st.as){
+          env.setGlobalAware(st.as, mod, this.modEnv);
+        } else {
+          // [v1.21.43] CPython 语义：import a.b.c 绑定根包 a（此前绑 a 但
+          // a.ns 无 b → a.b 属性崩）。importModule 已把子模块挂进父 ns。
+          const rootName = st.mod.split('.')[0];
+          const root = rootName === st.mod ? mod : this.importModule(rootName, st.line);
+          env.setGlobalAware(rootName, root, this.modEnv);
+        }
         return;
       }
       case 'from': {
-        const mod = this.importModule(st.mod, st.line);
+        // [v1.21.43] 相对导入解析：level 个点从当前模块 __package__ 上溯
+        let full = st.mod || '';
+        if(st.level){
+          let pkg = null;
+          try { pkg = env.get('__package__'); } catch(eP){ pkg = null; }
+          if(pkg === null || pkg === undefined) pkg = '';
+          pkg = String(pkg);
+          if(!pkg) throw new PyErr('ImportError', 'attempted relative import with no known parent package');
+          const parts = pkg.split('.');
+          const up = st.level - 1;
+          if(up > parts.length) throw new PyErr('ImportError', 'attempted relative import beyond top-level package');
+          const base = up ? parts.slice(0, parts.length - up).join('.') : pkg;
+          full = base + (full ? '.' + full : '');
+        }
+        const mod = this.importModule(full, st.line);
         for(const [n, as] of st.names){
           if(n === '*'){
             for(const [k, v] of mod.ns) if(!k.startsWith('_')) env.setGlobalAware(k, v, this.modEnv);
             continue;
           }
-          if(!mod.ns.has(n)) throw new PyErr('ImportError', "cannot import name '" + n + "' from '" + st.mod + "'");
+          if(!mod.ns.has(n)){
+            // [v1.21.43] from pkg import sub：sub 是子模块文件而非属性时
+            // 尝试导入 pkg.sub（CPython 语义），成功则同时挂到父包 ns。
+            let sm = null;
+            try { sm = this.importModule(full + '.' + n, st.line); } catch(eS){ sm = null; }
+            if(sm){ mod.ns.set(n, sm); env.setGlobalAware(as || n, sm, this.modEnv); continue; }
+            throw new PyErr('ImportError', "cannot import name '" + n + "' from '" + full + "'");
+          }
           env.setGlobalAware(as || n, mod.ns.get(n), this.modEnv);
         }
         return;
@@ -580,12 +839,84 @@ class Interp {
   }
 
   execBlock(body, env){
-    for(const s of body) this.exec(s, env);
+    // [v1.21.58] 最内层 execBlock 先于 callValue 的 finally 弹栈执行 →
+    // 在此快照活动调用栈，异常才带得出行号（此前 tb 恒空）
+    try {
+      for(const s of body) this.exec(s, env);
+    } catch(e){
+      this.captureTb(e);
+      throw e;
+    }
+  }
+
+  // [v1.21.58] 把当前活动调用栈快照进 PyErr
+  captureTb(e){
+    if(!(e instanceof PyErr) || e.__tbOk) return;
+    e.__tbOk = true;
+    const frames = [];
+    const n = this.tb.length;
+    // 每个栈帧的 line = 该帧内“正在执行的那一行”：内层帧的调用点行号
+    // （tb[i+1].line），最内层用 curLine；模块层用 tb[0].line
+    if(n > 0) frames.push({file: '<string>', func: '<module>', line: this.tb[0].line || 1});
+    for(let i = 0; i < n; i++){
+      const fr = this.tb[i];
+      const isTop = (i === n - 1);
+      frames.push({file: '<string>', func: fr.func || '<module>',
+                   line: isTop ? (this.curLine || fr.line || 1) : (this.tb[i + 1].line || fr.line || 1)});
+    }
+    if(!frames.length) frames.push({file: '<string>', func: '<module>', line: this.curLine || 1});
+    e.tb = frames;
+  }
+
+  // [v1.21.58] 取源码第 n 行（traceback 回显）
+  srcLineText(n){
+    const t = this.srcLines[n - 1];
+    if(t === undefined) return null;
+    const s2 = String(t).replace(/\t/g, '    ').replace(/\s+$/, '');
+    if(!s2.trim()) return null;
+    return s2;
   }
 
   tryAttr(obj, name){
     if(obj && obj.__pyinst){ const m = lookupClass(obj.cls, name); return m; }
+    // [v1.21.44] __pyobj__ 宿主对象（zipfile/hmac proxy）dunder 直取——
+    // with zipfile.ZipFile(...) as z 的 __enter__/__exit__ 走此路
+    if(obj && obj.__pyobj__ && obj[name] && obj[name].__native) return obj[name];
     return null;
+  }
+
+  // [v1.21.43] PyErr 信号 → Python 异常实例（except as e / raise 链用）
+  excInstance(e){
+    if(e && e.__pyinst) return e;
+    if(!(e && e.__pyerr)) return e;
+    const tn = typeof e.type === 'string' ? e.type : (e.type && e.type.name) || 'Exception';
+    let cls = null;
+    try { cls = this.builtinsEnv ? this.builtinsEnv.get(tn) : null; } catch(eG){ cls = null; }
+    if(!cls || !cls.__pyclass){
+      cls = new PyClass(tn, null);
+      cls.builtinExc = true;
+    }
+    const inst = new PyInstance(cls);
+    // [v1.21.46] args 用真 Tup（此前是裸 JS 数组，e.args 迭代/打印形态不对）
+    inst.attrs.set('args', new Tup([e.msg || '']));
+    inst.attrs.set('message', e.msg || '');
+    if(e.cause) inst.attrs.set('__cause__', e.cause);
+    if(e.context) inst.attrs.set('__context__', e.context);
+    if(e.suppressContext) inst.attrs.set('__suppress_context__', true);
+    return inst;
+  }
+
+  // [v1.21.48] 类对象是否异常类（沿 base 链找，名链兜底）
+  isExcClass(v){
+    if(!(v && v.__pyclass)) return false;
+    let c = v, g = 0;
+    while(c && g++ < 32){
+      if(c.name === 'BaseException') return true;
+      c = c.base || null;
+    }
+    // 类引用链不通时回落异常名表
+    const nm = v.name;
+    return !!(EXC_PARENTS.hasOwnProperty(nm) || nm === 'Exception' || nm === 'BaseException');
   }
 
   makeExc(v, line){
@@ -593,22 +924,42 @@ class Interp {
     if(typeof v === 'string'){
       const e = new PyErr('Exception', v); e.val = v; return e;
     }
+    // [v1.21.48] raise SomeError（类对象，不带括号）——此前完全没有分支处理，
+    // 直接掉进「异常必须是 Exception 的实例」兜底。CPython 里这是合法写法：
+    // raise 一个异常类等价于 raise 该类无参实例。
+    if(v && v.__pyclass){
+      if(!this.isExcClass(v)) throw new PyErr('TypeError', 'exceptions must derive from BaseException');
+      const inst = new PyInstance(v);
+      inst.attrs.set('args', new Tup([]));
+      inst.attrs.set('message', '');
+      const e2 = new PyErr(v, '');
+      e2.val = inst;
+      return e2;
+    }
     if(v && v.__pyinst){
       const cls = v.cls;
       const isBuiltinName = EXC_PARENTS.hasOwnProperty(cls.name) || cls.name === 'Exception' || cls.name === 'BaseException';
-      const args = v.attrs.has('args') ? v.attrs.get('args') : [];
+      let args = v.attrs.has('args') ? v.attrs.get('args') : [];
+      // [v1.21.58] args 是真 Tup（此前只认裸数组）→ raise ValueError('x')
+      // 的 msg 恒空，traceback 只打出 “ValueError:”
+      if(args && args.__tup) args = args.a;
       const msg = Array.isArray(args) && args.length ? pyStr(args[0]) : '';
       if(!isBuiltinName){
-        // 用户自定义异常: 检查是否继承 Exception
-        let ok = false, c = cls;
-        while(c){ if(EXC_PARENTS.hasOwnProperty(c.name) || c.name === 'Exception'){ ok = true; break; } c = c.base; }
+        // 用户自定义异常: 必须继承 BaseException（不是 Exception——
+        // KeyboardInterrupt / SystemExit / GeneratorExit 这三个直系子类
+        // 也该允许 raise，此前按 Exception 校验会把它们判非法）
+        let ok = false, c = cls, g2 = 0;
+        while(c && g2++ < 32){
+          if(c.name === 'BaseException'){ ok = true; break; }
+          c = c.base || null;
+        }
         if(!ok) throw new PyErr('TypeError', 'exceptions must derive from BaseException');
       }
       const e = new PyErr(cls, msg);
       e.val = v;
       return e;
     }
-    const e = new PyErr('TypeError', '异常必须是 Exception 的实例');
+    const e = new PyErr('TypeError', 'exceptions must derive from BaseException');
     e.val = v;
     return e;
   }
@@ -636,26 +987,112 @@ class Interp {
   importModule(name, line){
     if(this.modCache.has(name)) return this.modCache.get(name);
     const factories = globalThis.__pyModules || {};
-    if(!factories[name]){
-      // 子模块导入: collections.abc → 先导入父模块, 再取其属性命名空间
-      const dot = name.lastIndexOf('.');
-      if(dot > 0){
-        const parentName = name.slice(0, dot);
-        try {
-          const parent = this.importModule(parentName, line);
-          const sub = parent.ns && parent.ns.get(name.slice(dot + 1));
-          if(sub){ this.modCache.set(name, sub); return sub; }
-        } catch(e2){ /* 父模块不存在则按原逻辑报错 */ }
-      }
-      throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics)");
+    if(factories[name]){
+      const mod = factories[name](this);
+      this.modCache.set(name, mod);
+      return mod;
     }
-    const mod = factories[name](this);
-    this.modCache.set(name, mod);
-    return mod;
+    // 内置子模块: collections.abc → 先导入父模块, 再取其属性命名空间
+    const dot = name.lastIndexOf('.');
+    if(dot > 0){
+      const parentName = name.slice(0, dot);
+      try {
+        const parent = this.importModule(parentName, line);
+        const sub = parent.ns && parent.ns.get(name.slice(dot + 1));
+        if(sub){ this.modCache.set(name, sub); return sub; }
+      } catch(e2){ /* 父模块不是内置/已加载 → 走本地文件加载 */ }
+    }
+    // [v1.21.43] 本地 .py 加载重写（此前仅支持顶层单文件——import
+    // mypkg.helper / from mypkg import VALUE / 包内相对导入全崩，
+    // test_pyjs_pkg A2/A3/A5/A6/A7/A10 六连败根因）：
+    //   ① 点号全名直查 wsLoader/fs（mypkg.helper → mypkg/helper.py）
+    //   ② 包形态：<path>/__init__.py（isPkg），先递归导入父包再执行自身
+    //   ③ 子解释器 builtinsEnv 注入 __name__=全名 / __package__（相对
+    //     导入解析依据）；模块级错误不再吞掉（此前 catch 后返回空模块，
+    //     用户拿到的是莫名 AttributeError 而非真实 Traceback）
+    //   ④ 加载成功挂接父包 ns（import a.b 后 a.b 属性可见）
+    const loadLocal = (fullName) => {
+      let hit = null;
+      if(this.wsLoader) hit = this.wsLoader(fullName);
+      if(!hit && this.fs){
+        const base = fullName.replace(/\./g, '/');
+        const src = this.fs[base + '.py'];
+        if(src !== undefined) hit = {source: String(src), path: base + '.py'};
+        else {
+          const ini = this.fs[base + '/__init__.py'];
+          if(ini !== undefined) hit = {source: String(ini), path: base + '/__init__.py', isPkg: true};
+        }
+      }
+      if(!hit || !hit.source){
+        // [v1.21.43] 命名空间包（PEP 420）：目录无 __init__.py 但含 .py
+        // 子文件——import sub.b 里 sub 本身可导入（空模块占位）。
+        const base2 = fullName.replace(/\./g, '/');
+        const pre = base2 + '/';
+        let hasKids = false;
+        if(this.fs){
+          for(const k of Object.keys(this.fs)){ if(k.startsWith(pre)){ hasKids = true; break; } }
+        }
+        if(!hasKids && this.wsLoader){
+          // wsLoader 探测子模块（site-packages 快照形态）
+          try { hasKids = !!this.wsLoader(fullName + '.__probe__'); } catch(eX){ hasKids = false; }
+        }
+        if(!hasKids) return null;
+        const nsm = new PyModule(fullName);
+        nsm.__ispkg = true;
+        this.modCache.set(fullName, nsm);
+        const pd2 = fullName.lastIndexOf('.');
+        if(pd2 > 0){
+          try {
+            const par = this.importModule(fullName.slice(0, pd2), line);
+            if(par && par.ns) par.ns.set(fullName.slice(pd2 + 1), nsm);
+          } catch(eQ){ /* 父包失败不阻断 */ }
+        }
+        return nsm;
+      }
+      const mod = new PyModule(fullName);
+      if(hit.isPkg) mod.__ispkg = true;
+      this.modCache.set(fullName, mod);   // 先注册防自环
+      // 父包先行（a.b.c → 先 a 再 a.b；父包失败不阻断——命名空间包语义）
+      const pd = fullName.lastIndexOf('.');
+      let parentMod = null;
+      if(pd > 0){
+        try { parentMod = this.importModule(fullName.slice(0, pd), line); } catch(eP){ parentMod = null; }
+      }
+      const pkgName = hit.isPkg ? fullName : (pd > 0 ? fullName.slice(0, pd) : '');
+      const sub = new globalThis.__pyInterp({
+        out: () => {}, err: () => {},
+        fs: this.fs, stepBudget: this.stepBudget, wsLoader: this.wsLoader,
+        modCache: this.modCache   // [v1.21.43] 共享缓存：循环导入命中占位模块
+      });
+      // [v1.21.43] 执行前注入 __name__/__package__（runTop 会重建 env，
+      // 借 session.env 通道预置——runTop 对 session 复用 env 不重置）：
+      // 直接改 runTop 前置更稳——见下方 modInit 钩子。
+      sub.__modInit = { name: fullName, package: pkgName };
+      const rSub = sub.runTop(hit.source);
+      if(rSub && rSub.ok === false){
+        this.modCache.delete(fullName);
+        const emsg = String(rSub.error || '').split('\n').filter(x => x.trim()).slice(-2).join(' ');
+        throw new PyErr('ImportError', "导入 '" + fullName + "' 失败: " + emsg);
+      }
+      // 子解释器全局命名空间 → 模块属性（__name__/__package__ 已在
+      // runTop 里按 __modInit 预置，随 modEnv 导出自然正确）
+      for(const [k2, v2] of sub.modEnv.v) mod.ns.set(k2, v2);
+      mod.ns.set('__name__', fullName);
+      mod.ns.set('__package__', pkgName);
+      if(parentMod && parentMod.ns) parentMod.ns.set(fullName.slice(pd + 1), mod);
+      this.modCache.set(fullName, mod);
+      return mod;
+    };
+    const local = loadLocal(name);
+    if(local) return local;
+    throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (内置: math random json hashlib string time datetime re itertools collections functools os sys statistics numpy heapq; 或工作区/site-packages 本地 .py)");
   }
 
   /* --- 表达式求值 --- */
   eval(e, env){
+    this.steps++;
+    if(this.steps > this.stepBudget) throw new PyErr('RuntimeError',
+      '步数预算耗尽（约 5000 万步上限）——代码可能包含死循环或超大计算量，请改写为有界循环');
     switch(e.t){
       case 'num': return e.v;
       case 'str': return e.v;
@@ -702,6 +1139,8 @@ class Interp {
       }
       case 'cmp': {
         let left = this.eval(e.first, env);
+        // [v1.21.55] 单次比较直接返回结果对象（ndarray 布尔掩码依赖此语义）
+        if(e.ops.length === 1) return this.cmpOne(e.ops[0], left, this.eval(e.rest[0], env), e.line);
         for(let i = 0; i < e.ops.length; i++){
           const right = this.eval(e.rest[i], env);
           if(!this.cmpOne(e.ops[i], left, right, e.line)) return false;
@@ -727,6 +1166,18 @@ class Interp {
           if(m) return callValue(bindMethod(o, m), [new Tup([s, t2, st2])], {}, e.line);
         }
         return pySlice(o, s, t2, st2, e.line);
+      }
+      case 'tupleidx': {
+        // [v1.21.55] 元组下标求值：每项可为整数/切片对象/省略号
+        const o = this.eval(e.o, env);
+        const parts = e.items.map(it => {
+          if(it.ellipsis) return ELLIPSIS_OBJ;
+          if(it.isSlice) return new PySliceObj(it.start ? this.eval(it.start, env) : null,
+                                              it.stop ? this.eval(it.stop, env) : null,
+                                              it.step ? this.eval(it.step, env) : null);
+          return this.eval(it.start, env);
+        });
+        return pyGetIndex(o, new Tup(parts), e.line);
       }
       case 'genexp': return makeCompIter(this, e, env, 'gen');
       case 'comp': {
@@ -755,6 +1206,11 @@ class Interp {
       let v;
       try { v = this.eval(globalThis.__pyParseExprSnippet(part.expr, e.line), env); }
       catch(err2){ if(err2 instanceof LexErr) throw new PyErr('SyntaxError', 'f-string 表达式无效: ' + part.expr); throw err2; }
+      // [v1.21.44] f'{x=}'：先输出 "expr="，无转换无 spec 时用 repr
+      if(part.dbgText !== undefined){
+        s += part.dbgText;
+        if(!part.conv && !part.spec){ s += pyRepr(v, 0); continue; }
+      }
       if(part.conv === 'r') s += pyRepr(v, 0);
       else if(part.conv === 's') s += pyStr(v);
       else if(part.conv === 'a') s += pyRepr(v, 0);
@@ -794,6 +1250,19 @@ class Interp {
       pySetIndex(o, k, val, tg.line);
       return;
     }
+    if(tg.t === 'tupleidx'){
+      // [v1.21.55] 多维切片赋值 m[:, 0] = 1 / m[1:, :2] = x
+      const o = this.eval(tg.o, env);
+      const parts = tg.items.map(it => {
+        if(it.ellipsis) return ELLIPSIS_OBJ;
+        if(it.isSlice) return new PySliceObj(it.start ? this.eval(it.start, env) : null,
+                                            it.stop ? this.eval(it.stop, env) : null,
+                                            it.step ? this.eval(it.step, env) : null);
+        return this.eval(it.start, env);
+      });
+      pySetIndex(o, new Tup(parts), val, tg.line);
+      return;
+    }
     if(tg.t === 'attr'){
       setAttr(this.eval(tg.o, env), tg.v, val, this);
       return;
@@ -824,6 +1293,17 @@ class Interp {
   }
 
   iterOf(v, line){
+    // [v1.21.47] 统一打 __isiter 标记：此前返回裸 {next(){}} 无标记，
+    // typeName → 'object'、打印成 [object Object]、二次迭代 TypeError。
+    const it = this._iterOfRaw(v, line);
+    if(it && !it.__isiter){
+      it.__isiter = true;
+      // 记住来源，使 iter(iter(x)) 幂等（CPython: 迭代器返回自身）
+      if(!it.__iterroot) it.__iterroot = v;
+    }
+    return it;
+  }
+  _iterOfRaw(v, line){
     if(Array.isArray(v)){
       let i = 0;
       return {next(){ if(i >= v.length) throw new StopIt(); return v[i++]; }};
@@ -855,6 +1335,11 @@ class Interp {
       let i = 0;
       return {next(){ if(i >= v.b.length) throw new StopIt(); return v.b[i++]; }};
     }
+    // [v1.21.44] deque 可迭代（list(d)/for x in d——此前 TypeError）
+    if(v && v.__deque){
+      let i = 0;
+      return {next(){ if(i >= v.a.length) throw new StopIt(); return v.a[i++]; }};
+    }
     if(v && v.__pyinst){
       const im = lookupClass(v.cls, '__iter__');
       if(im){
@@ -863,21 +1348,54 @@ class Interp {
           const nx = lookupClass(raw.cls, '__next__');
           if(nx) return {next(){
             try { return callValue(bindMethod(raw, nx), [], {}, line); }
-            catch(e){ if(e instanceof PyErr && (e.type === 'StopIteration' || (e.type && e.type.name === 'StopIteration'))) throw new StopIt(); throw e; }
+            catch(e){
+              if(e instanceof PyErr){
+                const tn2 = typeof e.type === 'string' ? e.type : (e.type && e.type.name);
+                if(tn2 === 'StopIteration') throw new StopIt();
+              }
+              throw e;
+            }
           }};
         }
         return this.iterOf(raw, line);
       }
       const gm = lookupClass(v.cls, '__getitem__');
       if(gm){
+        // [v1.21.47] CPython 回退链：无 __iter__ 时按 __getitem__(0,1,2...) 取到
+        // IndexError 为止。此前 e.type 恒按字符串比较，而 raise IndexError()
+        // 抛出的 e.type 是类对象 → 判断永不成立 → 异常直接穿透。
+        const isIdxOrStop = (e) => {
+          if(!(e instanceof PyErr)) return false;
+          const tn = typeof e.type === 'string' ? e.type : (e.type && e.type.name);
+          return tn === 'IndexError' || tn === 'StopIteration';
+        };
         let i = 0;
         return {next(){
           try { return callValue(bindMethod(v, gm), [i++], {}, line); }
-          catch(e){ if(e instanceof PyErr && (e.type === 'IndexError' || e.type === 'StopIteration')) throw new StopIt(); throw e; }
+          catch(e){ if(isIdxOrStop(e)) throw new StopIt(); throw e; }
         }};
       }
     }
+    // [v1.21.45] __pyobj__ 宿主对象迭代（array/xml Element/glob.iglob 等）
+    if(v && v.__pyobj__ && v.__iter__){
+      const raw = (typeof v.__iter__ === 'function') ? v.__iter__() : callValue(v.__iter__, [], {}, line);
+      if(raw && raw.__isiter) return raw;
+      return this.iterOf(raw, line);
+    }
     if(v && v.__isiter) return v;
+    // [sznm] 文件对象按行迭代（pyOpen 挂了 __iter__ PyNative；iterOf 直取
+    // 其数据逐行产生——CPython 语义）
+    if(v && v.__pyfile){
+      let pos = 0;
+      return {next(){
+        if(pos >= v.data.length) throw new StopIt();
+        const nl = v.data.indexOf('\n', pos);
+        if(nl < 0){ const line = v.data.slice(pos); pos = v.data.length; return line; }
+        const line = v.data.slice(pos, nl + 1);
+        pos = nl + 1;
+        return line;
+      }};
+    }
     throw new PyErr('TypeError', "'" + typeName(v) + "' object is not iterable");
   }
 
@@ -891,6 +1409,12 @@ class Interp {
         if(f) return callValue(bindMethod(a, f), [b], {}, line);
       }
     }
+    // [v1.21.45] __pyobj__ 宿主对象运算符（fractions/decimal/pathlib 等）
+    if(a && a.__pyobj__){
+      const onames = {'+': '__add__', '-': '__sub__', '*': '__mul__', '/': '__truediv__', '//': '__floordiv__', '%': '__mod__', '**': '__pow__', '&': '__and__', '|': '__or__', '^': '__xor__', '<<': '__lshift__', '>>': '__rshift__'};
+      const of = a[onames[op]];
+      if(of && of.__native) return callValue(of, [b], {}, line);
+    }
     if(b && b.__pyinst){
       const rnames = {'+': '__radd__', '-': '__rsub__', '*': '__rmul__', '/': '__rtruediv__', '//': '__rfloordiv__', '%': '__rmod__', '**': '__rpow__'};
       const nm = rnames[op];
@@ -898,6 +1422,12 @@ class Interp {
         const f = lookupClass(b.cls, nm);
         if(f) return callValue(bindMethod(b, f), [a], {}, line);
       }
+    }
+    // [v1.21.45] __pyobj__ 反向运算符（number + Fraction 等）
+    if(b && b.__pyobj__){
+      const rnames2 = {'+': '__radd__', '-': '__rsub__', '*': '__rmul__', '/': '__rtruediv__', '//': '__rfloordiv__', '%': '__rmod__', '**': '__rpow__'};
+      const rf = b[rnames2[op]];
+      if(rf && rf.__native) return callValue(rf, [a], {}, line);
     }
     if(op === '+'){
       if(typeof a === 'string' && typeof b === 'string') return a + b;
@@ -979,6 +1509,7 @@ class Interp {
         const f = lookupClass(v.cls, '__neg__');
         if(f) return callValue(bindMethod(v, f), [], {}, line);
       }
+      if(v && v.__pyobj__ && v.__neg__ && v.__neg__.__native) return callValue(v.__neg__, [], {}, line);
       typeErr('-', v, null, line);
     }
     if(op === '+'){
@@ -987,10 +1518,12 @@ class Interp {
         const f = lookupClass(v.cls, '__pos__');
         if(f) return callValue(bindMethod(v, f), [], {}, line);
       }
+      if(v && v.__pyobj__ && v.__pos__ && v.__pos__.__native) return callValue(v.__pos__, [], {}, line);
       typeErr('+', v, null, line);
     }
     if(op === '~'){
       if(typeof v === 'number') return ~v;
+      if(v && v.__pyobj__ && v.__invert__ && v.__invert__.__native) return callValue(v.__invert__, [], {}, line);
       typeErr('~', v, null, line);
     }
     typeErr(op, v, null, line);
@@ -1001,8 +1534,9 @@ class Interp {
       case '!=': return !pyEq(a, b);
       case 'is': return a === b || (a === null && b === undefined) || (a === undefined && b === null);
       case 'is not': return !this.cmpOne('is', a, b, line);
-      case 'in': return pyContains(a, b, line);
-      case 'not in': return !pyContains(a, b, line);
+      // [v1.21.47] 传 this：pyContains 需要 Interp 实例才能调 iterOf
+      case 'in': return pyContains(a, b, line, this);
+      case 'not in': return !pyContains(a, b, line, this);
       case '<': case '<=': case '>': case '>=': return this.ordCmp(op, a, b, line);
     }
     typeErr(op, a, b, line);
@@ -1015,6 +1549,18 @@ class Interp {
     if(a && a.__pyinst){
       const f = lookupClass(a.cls, op === '<' ? '__lt__' : op === '<=' ? '__le__' : op === '>' ? '__gt__' : '__ge__');
       if(f) return pyTruth(callValue(bindMethod(a, f), [b], {}, line));
+    }
+    // [v1.21.55] ndarray 比较：必须返回布尔 ndarray，不能被 pyTruth 压成 bool
+    {
+      const cn = op === '<' ? '__lt__' : op === '<=' ? '__le__' : op === '>' ? '__gt__' : '__ge__';
+      if(a && a.__ndarray && a[cn]) return callValue(a[cn], [b], {}, line);
+      const swap = {'<': '__gt__', '<=': '__ge__', '>': '__lt__', '>=': '__le__'};
+      if(b && b.__ndarray && b[swap[op]]) return callValue(b[swap[op]], [a], {}, line);
+    }
+    // [v1.21.45] __pyobj__ 宿主对象比较
+    if(a && a.__pyobj__){
+      const cn = op === '<' ? '__lt__' : op === '<=' ? '__le__' : op === '>' ? '__gt__' : '__ge__';
+      if(a[cn] && a[cn].__native) return pyTruth(callValue(a[cn], [b], {}, line));
     }
     typeErr(op, a, b, line);
   }
@@ -1051,7 +1597,7 @@ function typeErr(op, a, b, line){
   throw new PyErr('TypeError', "bad operand type for " + op + ": '" + typeName(a) + "'");
 }
 
-function pyContains(a, b, line){
+function pyContains(a, b, line, iv){
   if(typeof b === 'string') return typeof a === 'string' ? b.includes(a) : typeErrIn(a, b, line);
   if(Array.isArray(b)) return b.some(x => pyEq(x, a));
   if(b && b.__tup) return b.a.some(x => pyEq(x, a));
@@ -1065,16 +1611,37 @@ function pyContains(a, b, line){
   if(b && b.__pyinst){
     const f = lookupClass(b.cls, '__contains__');
     if(f) return pyTruth(callValue(bindMethod(b, f), [a], {}, line));
-    const im = lookupClass(b.cls, '__iter__');
-    if(im){
-      const raw = callValue(bindMethod(b, im), [], {}, line);
-      const nx = raw && raw.__pyinst ? lookupClass(raw.cls, '__next__') : null;
-      if(nx){
-        while(true){
-          try { if(pyEq(callValue(bindMethod(raw, nx), [], {}, line), a)) return true; }
-          catch(e){ if(e instanceof PyErr && (e.type === 'StopIteration' || (e.type && e.type.name === 'StopIteration'))) return false; throw e; }
-        }
+    // [v1.21.47] 统一走 iterOf：此前只认「__iter__ 返回 ___next__ 实例」这一条
+    // 路径，__iter__ 返回裸生成器 / 只有 __getitem__ 的对象全被判为不可迭代。
+    // [v1.21.47] 不只看 __iter__：CPython 的 in 同样走 iter() 的完整回退链
+    //（无 __iter__ 时用 __getitem__(0,1,2...) 直到 IndexError）
+    let it = null;
+    try { it = iv ? iv.iterOf(b, line) : null; } catch(eI){ it = null; }
+    if(it){
+      while(true){
+        let x;
+        try { x = it.next(); }
+        catch(e){ if(e instanceof StopIt) return false; throw e; }
+        if(pyEq(x, a)) return true;
       }
+    }
+  }
+  if(b && b.__isiter){
+    // 迭代器本身也可 in（CPython: 会消耗掉）
+    while(true){
+      let x;
+      try { x = b.next(); }
+      catch(e){ if(e instanceof StopIt) return false; throw e; }
+      if(pyEq(x, a)) return true;
+    }
+  }
+  // [v1.21.45] __pyobj__ 宿主对象包含
+  if(b && b.__pyobj__){
+    if(b.__contains__ && b.__contains__.__native) return pyTruth(callValue(b.__contains__, [a], {}, line));
+    if(b.__iter__){
+      const it = (typeof b.__iter__ === 'function') ? b.__iter__() : callValue(b.__iter__, [], {}, line);
+      const nit = (it && it.__isiter) ? it : null;
+      if(nit){ while(true){ try { if(pyEq(nit.next(), a)) return true; } catch(e){ if(e instanceof StopIt) return false; throw e; } } }
     }
   }
   typeErrIn(a, b, line);
@@ -1089,6 +1656,13 @@ function pyIndexNorm(k, len){
 }
 
 function pyGetIndex(o, k, line){
+  // [v1.21.55] ndarray 优先（支持 m[:, 1] / m[mask] / m[i, j]）
+  if(o && o.__ndarray) return ndGetItem(o, k, line);
+  if(k && k.__tup && k.a.some(p => p && (p.__sliceobj || p.__ellipsis))){
+    // 纯 Python 嵌套 list 当矩阵用：自动降级为 ndarray 视图（量化代码惯用）
+    if(Array.isArray(o)) return ndGetItem(ndFromNested(o), k, line);
+    throw new PyErr('TypeError', "'" + typeName(o) + "' object does not support numpy-style indexing");
+  }
   // 元组索引 m[i, j] → 嵌套链式索引 (numpy 风格)
   if(k && k.__tup){ let cur = o; for(const part of k.a) cur = pyGetIndex(cur, part, line); return cur; }
   if(Array.isArray(o)){
@@ -1112,7 +1686,8 @@ function pyGetIndex(o, k, line){
         return v;
       }
       if(o.__counter) return 0;
-      throw new PyErr('KeyError', pyRepr(k));
+      // [v1.21.46] 传原始键，__str__ 统一加引号（此前传 pyRepr 双重转义）
+      throw new PyErr('KeyError', k);
     }
     return o.m.get(h)[1];
   }
@@ -1130,20 +1705,379 @@ function pyGetIndex(o, k, line){
     const m = lookupClass(o.cls, '__getitem__');
     if(m) return callValue(bindMethod(o, m), [k], {}, line);
   }
+  // [v1.21.44] __pyobj__ 宿主对象 dunder 下标（cookies.SimpleCookie 等）
+  // [v1.21.45] 兼容裸函数形态（array.__getitem__ 直挂 function）
+  if(o && o.__pyobj__ && o.__getitem__){
+    if(o.__getitem__.__native) return callValue(o.__getitem__, [k], {}, line);
+    if(typeof o.__getitem__ === 'function') return o.__getitem__(k);
+  }
   throw new PyErr('TypeError', "'" + typeName(o) + "' object is not subscriptable");
 }
 
 function pySetIndex(o, k, v, line){
+  // [v1.21.55] ndarray 写：m[:, 0] = x / m[mask] = v
+  if(o && o.__ndarray){ ndSetItem(o, k, v, line); return; }
   if(Array.isArray(o)){ o[pyIndexNorm(k, o.length)] = v; return; }
   if(o && o.__pydict){ o.m.set(hashKey(k), [k, v]); return; }
   if(o && o.__pyinst){
     const m = lookupClass(o.cls, '__setitem__');
     if(m){ callValue(bindMethod(o, m), [k, v], {}, line); return; }
   }
+  // [v1.21.44] __pyobj__ 宿主对象 dunder 下标写
+  if(o && o.__pyobj__ && o.__setitem__){ callValue(o.__setitem__, [k, v], {}, line); return; }
   throw new PyErr('TypeError', "'" + typeName(o) + "' object does not support item assignment");
 }
 
+/* ═════ [v1.21.55] 切片对象 + ndarray 基座（numpy 真实现的地基） ═════
+ * 旧实现的 numpy 是空壳：np.array 直接返回原 list，np.linalg 只有
+ * matrix_power。量化脚本因此全部退化。这里补一套扁平数据 + shape 的
+ * ndarray，并让 pyGetIndex/pySetIndex 识别它（m[:, 1] / m[mask] = v）。
+ */
+class PySliceObj {
+  constructor(start, stop, step){
+    this.__pyobj__ = true; this.__sliceobj = true;
+    this.start = start === undefined ? null : start;
+    this.stop = stop === undefined ? null : stop;
+    this.step = step === undefined ? null : step;
+    this.__repr__ = new PyNative('__repr__', () => 'slice(' + pyRepr(this.start) + ', ' + pyRepr(this.stop) + ', ' + pyRepr(this.step) + ')');
+    this.__str__ = this.__repr__;
+  }
+}
+const ELLIPSIS_OBJ = (function(){
+  const o = {__pyobj__: true, __ellipsis: true};
+  o.__repr__ = new PyNative('__repr__', () => 'Ellipsis');
+  o.__str__ = o.__repr__;
+  return o;
+})();
+
+function ndShapeOf(nested){ const s = []; let c = nested; while(Array.isArray(c)){ s.push(c.length); c = c.length ? c[0] : undefined; } return s; }
+function ndFlatten(nested, out){ out = out || []; if(Array.isArray(nested)){ for(const x of nested) ndFlatten(x, out); } else out.push(nested); return out; }
+function ndSizeOf(shape){ return shape.reduce((a, b) => a * b, 1); }
+function ndStridesOf(shape){ const st = new Array(shape.length); let acc = 1; for(let i = shape.length - 1; i >= 0; i--){ st[i] = acc; acc *= shape[i]; } return st; }
+function ndNum(v){ return typeof v === 'number' ? v : (v === true ? 1 : v === false ? 0 : (v === null || v === undefined ? NaN : Number(v))); }
+function ndLooksInt(a){ for(const v of a) if(!Number.isInteger(v)) return false; return true; }
+
+function mkNd(shape, data, dtype){
+  const nd = {__pyobj__: true, __ndarray: true, shape: shape.slice(), data: data, dtype: dtype || 'float64'};
+  nd.size = ndSizeOf(nd.shape);
+  nd.ndim = nd.shape.length;
+  nd.strides = ndStridesOf(nd.shape);
+  nd.__getitem__ = new PyNative('__getitem__', (a) => ndGetItem(nd, a[0], 0));
+  nd.__setitem__ = new PyNative('__setitem__', (a) => { ndSetItem(nd, a[0], a[1], 0); return null; });
+  nd.__len__ = new PyNative('__len__', () => nd.shape[0] || 0);
+  nd.__bool__ = new PyNative('__bool__', () => nd.size > 0 ? true : false);
+  nd.__repr__ = new PyNative('__repr__', () => ndRepr(nd));
+  nd.__str__ = nd.__repr__;
+  nd.__iter__ = new PyNative('__iter__', () => ndIter(nd));
+  // [v1.21.55] ndarray 方法面（.tolist() / .astype() / .mean() / .std() 等）
+  // .T 转置（getter，读写都走 ndarray 视图计算）
+  Object.defineProperty(nd, 'T', {enumerable: true, get(){
+    if(nd.shape.length !== 2) return nd;
+    const r = nd.shape[0], c = nd.shape[1], out = new Array(r * c);
+    for(let i = 0; i < r; i++) for(let j = 0; j < c; j++) out[j * r + i] = nd.data[i * c + j];
+    return mkNd([c, r], out, nd.dtype);
+  }});
+  nd.tolist = new PyNative('tolist', () => ndToList(nd));
+  nd.astype = new PyNative('astype', (a) => ndAstype(nd, a[0]));
+  nd.copy = new PyNative('copy', () => mkNd(nd.shape.slice(), nd.data.slice(), nd.dtype));
+  nd.flatten = new PyNative('flatten', () => mkNd([nd.size], nd.data.slice(), nd.dtype));
+  nd.ravel = nd.flatten;
+  nd.reshape = new PyNative('reshape', (a) => {
+    const t = a[0];
+    let sh;
+    if(typeof t === 'number') sh = [Math.trunc(t)];
+    else if(Array.isArray(t)) sh = t.map(v => Math.trunc(ndNum(v)));
+    else if(t && t.__tup) sh = t.a.map(v => Math.trunc(ndNum(v)));
+    else sh = nd.shape.slice();
+    if(sh.includes(-1)){ const known = sh.filter(v => v !== -1).reduce((x, y) => x * y, 1); sh = sh.map(v => (v === -1 ? Math.round(nd.size / known) : v)); }
+    if(ndSizeOf(sh) !== nd.size) throw new PyErr('ValueError', 'cannot reshape array of size ' + nd.size + ' into shape ' + JSON.stringify(sh));
+    return mkNd(sh, nd.data.slice(), nd.dtype);
+  });
+  nd.mean = new PyNative('mean', () => (nd.size ? nd.data.reduce((x, y) => x + y, 0) / nd.size : NaN));
+  nd.std = new PyNative('std', (a) => ndStd(nd, a.length ? ndNum(a[0]) : 0));
+  nd.sum = new PyNative('sum', () => nd.data.reduce((x, y) => x + y, 0));
+  nd.min = new PyNative('min', () => nd.data.reduce((x, y) => (x < y ? x : y)));
+  nd.max = new PyNative('max', () => nd.data.reduce((x, y) => (x > y ? x : y)));
+  nd.argmax = new PyNative('argmax', () => { let bi = 0; for(let i = 1; i < nd.size; i++) if(nd.data[i] > nd.data[bi]) bi = i; return bi; });
+  // [v1.21.56] 方法面补齐
+  nd.any = new PyNative('any', () => { for(const v of nd.data) if(pyTruth(v)) return true; return false; });
+  nd.all = new PyNative('all', () => { for(const v of nd.data) if(!pyTruth(v)) return false; return true; });
+  nd.sort = new PyNative('sort', () => { nd.data.sort((x, y) => (x < y ? -1 : (x > y ? 1 : 0))); return null; });
+  nd.argsort = new PyNative('argsort', () => {
+    const idx = nd.data.map((v, i) => i).sort((i, j) => (nd.data[i] < nd.data[j] ? -1 : (nd.data[i] > nd.data[j] ? 1 : i - j)));
+    return mkNd(nd.shape.slice(), idx, 'int64');
+  });
+  nd.ptp = new PyNative('ptp', () => Math.max(...nd.data) - Math.min(...nd.data));
+  nd.transpose = new PyNative('transpose', () => {
+    if(nd.shape.length !== 2) return nd;
+    const [r, c] = nd.shape; const out = new Array(r * c);
+    for(let i = 0; i < r; i++) for(let j = 0; j < c; j++) out[j * r + i] = nd.data[i * c + j];
+    return mkNd([c, r], out, nd.dtype);
+  });
+  const bins = {'__add__': (x, y) => x + y, '__sub__': (x, y) => x - y, '__mul__': (x, y) => x * y,
+                '__truediv__': (x, y) => x / y, '__floordiv__': (x, y) => Math.floor(x / y),
+                '__mod__': (x, y) => ((x % y) + y) % y, '__pow__': (x, y) => Math.pow(x, y)};
+  for(const k in bins){
+    const f = bins[k];
+    nd[k] = new PyNative(k, (a) => ndZip(nd, a[0], f));
+    nd['__r' + k.slice(2)] = new PyNative('__r' + k.slice(2), (a) => ndZip(a[0], nd, (x, y) => f(y, x)));
+  }
+  const cmps = {'__eq__': (x, y) => x === y, '__ne__': (x, y) => x !== y, '__lt__': (x, y) => x < y,
+                '__le__': (x, y) => x <= y, '__gt__': (x, y) => x > y, '__ge__': (x, y) => x >= y};
+  for(const k in cmps){
+    const f = cmps[k];
+    nd[k] = new PyNative(k, (a) => ndZip(nd, a[0], f, 'bool'));
+  }
+  return nd;
+}
+
+function ndFromNested(nested, dtype){
+  const shape = ndShapeOf(nested);
+  const data = ndFlatten(nested).map(ndNum);
+  return mkNd(shape, data, dtype || (ndLooksInt(data) ? 'int64' : 'float64'));
+}
+function ndScalar(v, dtype){
+  const d = dtype || (typeof v === 'boolean' ? 'bool' : (Number.isInteger(v) ? 'int64' : 'float64'));
+  return mkNd([], [ndNum(v)], d);
+}
+function ndToList(nd){
+  if(!nd.shape.length) return nd.data[0];
+  const build = (ax, base) => {
+    const n = nd.shape[ax];
+    const out = [];
+    for(let i = 0; i < n; i++){
+      if(ax === nd.shape.length - 1) out.push(nd.data[base + i]);
+      else out.push(build(ax + 1, base + i * nd.strides[ax]));
+    }
+    return out;
+  };
+  return build(0, 0);
+}
+function ndPyList(nd){
+  // 返回引擎可打印的嵌套结构（list / 标量）
+  return ndToList(nd);
+}
+function ndRepr(nd){
+  const fmt = (v) => (typeof v === 'number' ? (Number.isInteger(v) ? String(v) : String(Math.round(v * 1e6) / 1e6)) : String(v));
+  if(!nd.shape.length) return fmt(nd.data[0]);
+  const build = (ax, base) => {
+    const n = nd.shape[ax];
+    const parts = [];
+    for(let i = 0; i < n; i++){
+      parts.push(ax === nd.shape.length - 1 ? fmt(nd.data[base + i]) : build(ax + 1, base + i * nd.strides[ax]));
+    }
+    return '[' + parts.join(ax === nd.shape.length - 1 ? ' ' : (nd.shape.length === 2 ? '\n ' : ' ')) + ']';
+  };
+  const body = build(0, 0);
+  return nd.shape.length === 2 ? 'array(' + body + ')' : 'array(' + body + ')';
+}
+function ndIter(nd){
+  const n = nd.shape[0] || 0;
+  let i = 0;
+  return {__isiter: true, next(){
+    if(i >= n) throw new StopIt();
+    const x = nd.shape.length === 1 ? nd.data[i] : ndGetItem(nd, i, 0);
+    i++;
+    return x;
+  }};
+}
+
+// —— 索引：整数 / 切片对象 / 布尔掩码 / 元组 ——
+function ndAxisSel(nd, ax, s, line){
+  const n = nd.shape[ax] || 0;
+  if(typeof s === 'number'){
+    let i = s < 0 ? s + n : s;
+    if(i < 0 || i >= n) throw new PyErr('IndexError', 'index ' + s + ' is out of bounds for axis ' + ax + ' with size ' + n);
+    return {idx: [i], drop: true};
+  }
+  if(s === null || s === undefined) return {idx: Array.from({length: n}, (_, i) => i), drop: false};
+  if(s && s.__sliceobj){
+    let step = s.step === null || s.step === undefined ? 1 : pyToNum(s.step);
+    if(step === 0) throw new PyErr('ValueError', 'slice step cannot be zero');
+    const st = s.start === null || s.start === undefined ? (step > 0 ? 0 : n - 1) : pyToNum(s.start);
+    const sp = s.stop === null || s.stop === undefined ? (step > 0 ? n : -1) : pyToNum(s.stop);
+    let a = st < 0 ? Math.max(n + st, step > 0 ? 0 : -1) : Math.min(st, n);
+    let b = sp < 0 ? Math.max(n + sp, step > 0 ? 0 : -1) : Math.min(sp, n);
+    const idx = [];
+    if(step > 0){ for(let i = a; i < b; i += step) idx.push(i); }
+    else { for(let i = a; i > b; i += step) idx.push(i); }
+    return {idx, drop: false};
+  }
+  if(s && s.__ndarray){
+    if(s.dtype === 'bool' || s.data.every(v => v === 0 || v === 1)){
+      if(s.size !== n) throw new PyErr('IndexError', 'boolean index did not match indexed array along axis ' + ax + '; size of axis is ' + n + ' but size of corresponding boolean axis is ' + s.size);
+      return {idx: s.data.map((v, i) => [v, i]).filter(p => p[0]).map(p => p[1]), drop: false};
+    }
+    return {idx: s.data.map(v => { const i = v < 0 ? v + n : v; if(i < 0 || i >= n) throw new PyErr('IndexError', 'index out of bounds'); return i; }), drop: false};
+  }
+  if(Array.isArray(s)){
+    if(s.length && s.every(v => typeof v === 'boolean' || v === 0 || v === 1) && s.length === n)
+      return {idx: s.map((v, i) => [v, i]).filter(p => p[0]).map(p => p[1]), drop: false};
+    return {idx: s.map(v => { const i = pyToNum(v); return i < 0 ? i + n : i; }), drop: false};
+  }
+  throw new PyErr('IndexError', 'only integers, slices (`:`), ellipsis (`...`), numpy.newaxis (`None`) and integer or boolean arrays are valid indices');
+}
+
+function ndSelectors(nd, key){
+  let keys = (key && key.__tup) ? key.a.slice() : [key];
+  const ei = keys.findIndex(k => k && k.__ellipsis);
+  if(ei >= 0){
+    const fill = nd.ndim - keys.length + 1;
+    const pad = Array.from({length: Math.max(fill, 0)}, () => null);
+    keys = keys.slice(0, ei).concat(pad, keys.slice(ei + 1));
+  }
+  while(keys.length < nd.ndim) keys.push(null);
+  return keys;
+}
+
+function ndGetItem(nd, key, line){
+  if(!nd.shape.length){
+    if(key === null || key === undefined) return nd.data[0];
+    if(typeof key === 'number' && (key === 0 || key === -1)) return nd.data[0];
+    throw new PyErr('IndexError', 'too many indices for array');
+  }
+  // 布尔掩码整体索引（同形状）
+  if(key && key.__ndarray && key.dtype === 'bool' && key.shape.length === nd.shape.length){
+    if(key.size !== nd.size) throw new PyErr('IndexError', 'boolean index shape mismatch');
+    const picks = [];
+    for(let i = 0; i < key.size; i++) if(key.data[i]) picks.push(nd.data[i]);
+    return mkNd([picks.length], picks, nd.dtype);
+  }
+  if(Array.isArray(key) && key.length && typeof key[0] === 'boolean' && nd.ndim === 1){
+    return mkNd([key.filter(Boolean).length], nd.data.filter((_, i) => key[i]), nd.dtype);
+  }
+  const sels = ndSelectors(nd, key);
+  const ranges = sels.map((s, ax) => ndAxisSel(nd, ax, s, line));
+  const outShape = [];
+  const axesMap = [];
+  ranges.forEach((r, ax) => { if(!r.drop) { outShape.push(r.idx.length); axesMap.push(ax); } });
+  if(!outShape.length){ // 全部被整数索引吃掉 → 标量
+    let off = 0;
+    for(let ax = 0; ax < ranges.length; ax++) off += ranges[ax].idx[0] * nd.strides[ax];
+    return nd.data[off];
+  }
+  const out = [];
+  const odStrides = ndStridesOf(outShape);
+  const total = ndSizeOf(outShape);
+  // [v1.21.55] 被整数索引「吃掉」的轴要贡献固定偏移（否则 m[:,1] 恒取第 0 列）
+  let fixedOff = 0;
+  ranges.forEach((r, ax) => { if(r.drop) fixedOff += r.idx[0] * nd.strides[ax]; });
+  for(let oi = 0; oi < total; oi++){
+    let rem = oi, off = fixedOff, ai = 0;
+    for(let d = 0; d < outShape.length; d++){
+      const pos = Math.floor(rem / odStrides[d]); rem %= odStrides[d];
+      const ax = axesMap[d];
+      off += ranges[ax].idx[pos] * nd.strides[ax];
+    }
+    out.push(nd.data[off]);
+  }
+  return mkNd(outShape, out, nd.dtype);
+}
+
+function ndSetItem(nd, key, val, line){
+  if(key && key.__ndarray && key.dtype === 'bool' && key.shape.length === nd.shape.length){
+    if(key.size !== nd.size) throw new PyErr('IndexError', 'boolean index shape mismatch');
+    let vi = 0;
+    const vs = val && val.__ndarray ? val.data : null;
+    for(let i = 0; i < key.size; i++) if(key.data[i]) nd.data[i] = vs ? vs[vi++] : ndNum(val);
+    return;
+  }
+  const sels = ndSelectors(nd, key);
+  const ranges = sels.map((s, ax) => ndAxisSel(nd, ax, s, line));
+  const outShape = [], axesMap = [];
+  ranges.forEach((r, ax) => { if(!r.drop){ outShape.push(r.idx.length); axesMap.push(ax); } });
+  if(!outShape.length){
+    let off = 0;
+    for(let ax = 0; ax < ranges.length; ax++) off += ranges[ax].idx[0] * nd.strides[ax];
+    nd.data[off] = ndNum(val);
+    return;
+  }
+  const odStrides = ndStridesOf(outShape);
+  const total = ndSizeOf(outShape);
+  const vs = val && val.__ndarray ? val.data : null;
+  if(vs && vs.length !== total) throw new PyErr('ValueError', 'could not broadcast input array from shape ' + JSON.stringify(val.shape) + ' into shape ' + JSON.stringify(outShape));
+  let fixedOff = 0;
+  ranges.forEach((r, ax) => { if(r.drop) fixedOff += r.idx[0] * nd.strides[ax]; });
+  for(let oi = 0; oi < total; oi++){
+    let rem = oi, off = fixedOff;
+    for(let d = 0; d < outShape.length; d++){
+      const pos = Math.floor(rem / odStrides[d]); rem %= odStrides[d];
+      off += ranges[axesMap[d]].idx[pos] * nd.strides[axesMap[d]];
+    }
+    nd.data[off] = vs ? vs[oi] : ndNum(val);
+  }
+}
+
+// —— 逐元素运算 / 归约 ——
+function ndBroadcastShape(a, b){
+  const A = a && a.__ndarray ? a.shape : [], B = b && b.__ndarray ? b.shape : [];
+  const n = Math.max(A.length, B.length);
+  const out = [];
+  for(let i = 0; i < n; i++){
+    const x = A[A.length - 1 - i], y = B[B.length - 1 - i];
+    if(x === undefined) out.unshift(y);
+    else if(y === undefined || x === y) out.unshift(x);
+    else throw new PyErr('ValueError', 'operands could not be broadcast together with shapes ' + JSON.stringify(A) + ' ' + JSON.stringify(B));
+  }
+  return out;
+}
+function ndZip(a, b, fn, dtype){
+  const isA = a && a.__ndarray, isB = b && b.__ndarray;
+  if(!isA && !isB) return fn(ndNum(a), ndNum(b));
+  const shape = ndBroadcastShape(a, b);
+  const total = ndSizeOf(shape);
+  const data = new Array(total);
+  const idxOf = (i, sh) => { const r = []; let rem = i; const st = ndStridesOf(sh); for(let d = 0; d < sh.length; d++){ r.push(Math.floor(rem / st[d])); rem %= st[d]; } return r; };
+  const offOf = (coords, sh) => {
+    // 右对齐广播
+    let off = 0; const pad = shape.length - sh.length;
+    const st = ndStridesOf(sh);
+    for(let d = 0; d < sh.length; d++) off += (sh[d] === 1 ? 0 : coords[d + pad]) * st[d];
+    return off;
+  };
+  const coords = new Array(total);
+  for(let i = 0; i < total; i++){
+    const c = idxOf(i, shape);
+    const va = isA ? a.data[offOf(c, a.shape)] : ndNum(a);
+    const vb = isB ? b.data[offOf(c, b.shape)] : ndNum(b);
+    data[i] = fn(va, vb);
+  }
+  const dt = dtype || (isA ? a.dtype : b.dtype) || 'float64';
+  return mkNd(shape, data, dtype || (dt === 'bool' ? 'bool' : dt));
+}
+function ndUnary(nd, fn, dtype){
+  const src = nd && nd.__ndarray ? nd : ndScalar(ndNum(nd));
+  return mkNd(src.shape.slice(), src.data.map(fn), dtype || src.dtype);
+}
+function ndReduce(nd, fn, init){
+  const src = nd && nd.__ndarray ? nd : ndScalar(ndNum(nd));
+  let acc = init;
+  for(let i = 0; i < src.data.length; i++){
+    if(Number.isNaN(src.data[i])) continue;
+    acc = acc === undefined ? src.data[i] : fn(acc, src.data[i]);
+  }
+  return acc === undefined ? NaN : acc;
+}
+function ndStd(nd, ddof){
+  const src = nd && nd.__ndarray ? nd : ndScalar(ndNum(nd));
+  const vals = src.data.filter(v => !Number.isNaN(v));
+  const n = vals.length;
+  if(!n) return NaN;
+  const mean = vals.reduce((a, b) => a + b, 0) / n;
+  const den = n - (ddof || 0);
+  if(den <= 0) return NaN;
+  return Math.sqrt(vals.reduce((a, b) => a + (b - mean) * (b - mean), 0) / den);
+}
+function ndAstype(nd, t){
+  const tn = pyStr(t);
+  const isInt = /int|i\d|u\d/.test(tn), isBool = /bool/.test(tn);
+  const data = nd.data.map(v => isBool ? (v ? 1 : 0) : (isInt ? Math.trunc(v) : Number(v)));
+  return mkNd(nd.shape.slice(), data, isBool ? 'bool' : (isInt ? 'int64' : 'float64'));
+}
+
 function pySlice(o, start, stop, step, line){
+  // [v1.21.55] ndarray 切片走 nd 索引器
+  if(o && o.__ndarray) return ndGetItem(o, new PySliceObj(start, stop, step), line);
   step = step === null || step === undefined ? 1 : (typeof step === 'number' ? Math.trunc(step) : typeErrSlice());
   if(step === 0) throw new PyErr('ValueError', 'slice step cannot be zero');
   if(Array.isArray(o) || typeof o === 'string' || (o && o.__tup)){
@@ -1308,7 +2242,7 @@ function callValue(f, args, kw, line){
     const iv = f.iv;
     if(iv.depth > 850) throw new PyErr('RecursionError', 'maximum recursion depth exceeded');
     iv.depth++;
-    if(line && iv.tb) iv.tb.push(line);
+    if(iv.tb) iv.tb.push({ func: f.name || '<lambda>', line: line || iv.curLine || 0 });
     const fenv = new Env(f.env);
     const params = f.params;
     let pi = 0;
@@ -1341,13 +2275,29 @@ function callValue(f, args, kw, line){
         // 生成器: 急切物化 — yield 值收集为列表返回 (有界生成器语义完备)
         if(!iv.genStack) iv.genStack = [];
         const collected = [];
+        let genErr = null;
         iv.genStack.push(collected);
         try {
           iv.execBlock(f.body, fenv);
+        } catch(eG){
+          // [v1.21.49] 生成器体内的异常不能在此冒泡：CPython 里 g() 只拿
+          // 生成器对象，异常要到 next() 才在使用方帧抛出。此前就地冒泡 →
+          // `try: next(it)` 接不住（异常发生在 g() 调用点），整脚本终止。
+          if(!(eG instanceof RetS)) genErr = eG;
         } finally {
           iv.genStack.pop();
         }
-        return collected;
+        if(!genErr) return collected;
+        // 把已 yield 的值先吐完，耗尽后再抛原异常（延迟到使用方帧）
+        let gi = 0;
+        const giter = {
+          __isiter: true, __iterroot: collected,
+          next(){
+            if(gi < collected.length) return collected[gi++];
+            throw genErr;
+          },
+        };
+        return giter;
       }
       try {
         iv.execBlock(f.body, fenv);
@@ -1358,7 +2308,7 @@ function callValue(f, args, kw, line){
       }
     } finally {
       iv.depth--;
-      if(line && iv.tb) iv.tb.pop();
+      if(iv.tb) iv.tb.pop();
     }
   }
   if(f && f.__native) return f.fn(args, kw);
@@ -1372,6 +2322,9 @@ function callValue(f, args, kw, line){
       try { return callValue(f.fn, a2, kw, line); }
       finally { iv2.curSelf = ps; iv2.curClass = pc; }
     }
+    // [v1.21.22] PyBound 包 PyNative（instantiate 的 __init__ 走此路）：
+    // a2[0] 即实例——PyNative 侧应从 args[0] 取 self（curSelf 仅 PyFunc
+    // 分支有设置，PyNative 路径不可依赖）。
     return callValue(f.fn, a2, kw, line);
   }
   if(f && f.__pyclass) return instantiate(f, args, kw, line);
@@ -1412,5 +2365,32 @@ globalThis.__pyType = typeName;
 globalThis.__pyIter = (iv, v, line) => iv.iterOf(v, line);
 globalThis.__pyFmtValue = fmtValue;
 globalThis.__pyExcParents = EXC_PARENTS;
+// [v1.21.46] 异常首父表（part3 构建 PARENT_OF / 回填 base 用，跨 IIFE）
+globalThis.__pyExcFirstParent = EXC_FIRST_PARENT;
+// [v1.21.48] 异常表自检：凡不能顺着首父链走到 BaseException 的直接抛错，
+// 避免再出现「漏注册 / 挂错层级」导致 except 兜底静默失效。
+(function selfCheckExcTable(){
+  const problems = [];
+  for(const nm of Object.keys(EXC_FIRST_PARENT)){
+    if(nm === 'BaseException') continue;
+    let c = nm, guard = 0, ok = false;
+    while(c && guard++ < 32){
+      if(c === 'BaseException'){ ok = true; break; }
+      c = EXC_FIRST_PARENT[c] || null;
+    }
+    if(!ok) problems.push(nm);
+  }
+  if(problems.length){
+    throw new Error('[py-exc] 异常继承表存在断链: ' + problems.join(', '));
+  }
+})();
 globalThis.__pyHashKey = hashKey;
+// [v1.21.45] operator.getitem/setitem/delitem/contains 所需引擎引用
+// （part2 已定义但未导出——operator.getitem 报 pyGetIndex is not defined）
+globalThis.__pyGetIndex = pyGetIndex;
+// [v1.21.55] 切片/ndarray 基座跨 IIFE 导出（第 3 部分 numpy 模块要用）
+globalThis.__pyNd = {PySliceObj, ELLIPSIS_OBJ, mkNd, ndFromNested, ndScalar, ndToList, ndPyList, ndRepr, ndIter, ndGetItem, ndSetItem, ndAstype, ndReduce, ndStd, ndUnary, ndZip, ndShapeOf, ndFlatten, ndSizeOf, ndStridesOf, ndNum, ndLooksInt, ndAxisSel, ndSelectors, ndBroadcastShape};
+globalThis.__pySetIndex = pySetIndex;
+globalThis.__pyIndexNorm = pyIndexNorm;
+globalThis.__pyContains = pyContains;
 })();

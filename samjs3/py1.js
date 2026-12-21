@@ -1,3 +1,12 @@
+// ═══════════════ lingxi/miniprogram/utils/pysam_engine.js ═══════════════
+// [v1.21.18] SamJS 自研 Python 引擎（github.com/samaidev/samwebos samjs3/py.js
+// 移植版）——替换 v1.17.35 起的自研 pyjs 四件（pyjs/pyjs_interp/pyjs_methods/
+// pyjs_modules，共 196KB）为 samjs 引擎（181KB，能力更全：match 语句/装饰器/
+// 异常链/完整 f-string/bytes/numpy/heapq/statistics 等）。
+// 本文件三处 [sznm] 补丁：①Interp 步数预算（防死循环卡死主线程）②eval 入口
+// tick ③importModule 本地 .py 兜底（wsLoader 桥）。其余 100% 上游原样。
+// 上游同步：更新时重跑 scripts/integrate_pysam.py。
+/* eslint-disable */
 /* ============================================================
  * SamJS 自研 Python 引擎 — 第 1 部分：词法分析器 + 语法分析器
  * 全部代码手写实现，零依赖、零外部服务
@@ -159,9 +168,16 @@ function lexPy(src){
       }
       let isFloat = false;
       while(i < src.length && /[0-9_]/.test(src[i])){ s += src[i]; i++; }
-      if(src[i] === '.' && /[0-9]/.test(src[i+1] || '')){
-        isFloat = true; s += '.'; i++;
-        while(i < src.length && /[0-9_]/.test(src[i])){ s += src[i]; i++; }
+      // [v1.21.56] 允许 Python 的尾点浮点写法：0. / 1. / 2.e3
+      // （此前必须有点后数字，'0.' 直接报「需要 NAME 但遇到 undefined」）
+      {
+        const nx = src[i + 1] || '';
+        const expAhead = (nx === 'e' || nx === 'E') && /[0-9+-]/.test(src[i + 2] || '');
+        const dotOK = src[i] === '.' && (/[0-9]/.test(nx) || nx === '' || expAhead || !/[A-Za-z_.]/.test(nx));
+        if(dotOK){
+          isFloat = true; s += '.'; i++;
+          while(i < src.length && /[0-9_]/.test(src[i])){ s += src[i]; i++; }
+        }
       }
       if(/[eE]/.test(src[i] || '') && /[0-9+-]/.test(src[i+1] || '')){
         isFloat = true; s += src[i]; i++;
@@ -539,7 +555,8 @@ function parsePy(toks){
           e = parseExpr();
           if(at('from')){ next(); cause = parseExpr(); }
         }
-        return {t: 'raise', e, line: t.line};
+        // [v1.21.46] cause 此前解析后即丢弃 → __cause__ 恒缺失
+        return {t: 'raise', e, cause, line: t.line};
       }
       case 'global': { next(); const names = parseNameList(); return {t: 'global', names, line: t.line}; }
       case 'nonlocal': { next(); const names = parseNameList(); return {t: 'nonlocal', names, line: t.line}; }
@@ -570,8 +587,15 @@ function parsePy(toks){
       }
       case 'from': {
         next();
-        let mod = parseDottedName();
-        // from . import x 不支持
+        // [v1.21.43] 相对导入：from . import x / from ..pkg import y /
+        // from .mod import f（此前直接 SyntaxError——site-packages 包里
+        // __init__.py 的 from . import helper 首行即崩，用户实拍）。
+        let level = 0;
+        while(at('.')){ next(); level++; }
+        while(at('...')){ next(); level += 3; }
+        let mod = '';
+        if(at('NAME')) mod = parseDottedName();
+        if(level === 0 && !mod) err('语法错误: from 后需要模块名', t.line);
         expect('import');
         let names = [];
         if(at('*')){ next(); names = [['*', null]]; }
@@ -582,7 +606,7 @@ function parsePy(toks){
         } else {
           while(true){ const n = expect('NAME').v; let as = null; if(at('as')){ next(); as = expect('NAME').v; } names.push([n, as]); if(at(',')){ next(); continue; } break; }
         }
-        return {t: 'from', mod, names, line: t.line};
+        return {t: 'from', mod, names, level, line: t.line};
       }
       case 'async': {
         // async def / async for / async with → 去掉 async 前缀处理
@@ -803,16 +827,35 @@ function parsePy(toks){
       }
       if(at('[')){
         const line = next().line;
-        // 索引或切片
-        let start = null, stop = null, step = null, isSlice = false;
-        if(!at(':')) start = parseExprList();
-        if(at(':')){
-          isSlice = true; next();
-          if(!at(']') && !at(':')) stop = parseExprList();
-          if(at(':')){ next(); if(!at(']')) step = parseExprList(); }
+        // [v1.21.55] 多维下标 / 元组下标：a[i, j]、a[:, 1]、a[1:3, ::2]、a[...]
+        // 旧实现只认「单表达式」或「单切片」，m[:, 1] 直接把冒号后半段当
+        // 表达式解析 → 「意外的 undefined」SyntaxError（量化代码高频式）。
+        const items = [];
+        let sawComma = false;
+        while(!at(']')){
+          if(at(',')){ next(); sawComma = true; continue; }
+          const it = {start: null, stop: null, step: null, isSlice: false, ellipsis: false, line};
+          if(at('...')){ next(); it.ellipsis = true; }
+          else {
+            if(!at(':')) it.start = parseExpr();
+            if(at(':')){
+              it.isSlice = true; next();
+              if(!at(']') && !at(':') && !at(',')) it.stop = parseExpr();
+              if(at(':')){ next(); if(!at(']') && !at(',')) it.step = parseExpr(); }
+            }
+          }
+          items.push(it);
+          if(at(',')){ next(); sawComma = true; continue; }
+          break;
         }
         expect(']');
-        e = isSlice ? {t: 'slice', o: e, start, stop, step, line} : {t: 'index', o: e, i: start, line};
+        if(!sawComma && items.length <= 1){
+          const it = items[0] || {start: null, stop: null, step: null, isSlice: false};
+          e = it.isSlice ? {t: 'slice', o: e, start: it.start, stop: it.stop, step: it.step, line}
+                         : {t: 'index', o: e, i: it.start, line};
+        } else {
+          e = {t: 'tupleidx', o: e, items, line};
+        }
         continue;
       }
       if(at('.')){
@@ -999,7 +1042,18 @@ function parsePy(toks){
         }
         if(s[i] === '}') i++;
         else if(depth !== 0) err('f-string 表达式未闭合', line);
-        parts.push({expr, spec, conv});
+        // [v1.21.44] 上游同步：自文档表达式 f'{x=}' → "x=" + repr(x)
+        // （尾部 '=' 且前一字符非比较符；有 spec 时按 spec 格式化）
+        let dbgText;
+        {
+          const trimmed = expr.replace(/\s+$/, '');
+          if(trimmed.endsWith('=') && !/[=!<>+]$/.test(trimmed.slice(0, -1))){
+            dbgText = expr.slice(0, expr.lastIndexOf('=')) ;
+            expr = dbgText.trim();
+            dbgText = dbgText + '=';
+          }
+        }
+        parts.push({expr, spec, conv, dbgText});
         continue;
       }
       lit += c; i++;
@@ -1031,13 +1085,27 @@ function parsePy(toks){
   }
 
   globalThis.__pyParseExprSnippet = parseExprSnippet;
-  globalThis.__pyStrToBytes = strToBytes;
   skipNew();
   const prog = parseProgram();
   return prog;
 }
 
 globalThis.__pyLex = lexPy;
+// [v1.21.44] strToBytes 导出修正：原导出语句误置于 parsePy 函数体内
+// （死代码），第 2/3 部分解构得 undefined——hashlib/hmac/zipfile 全受
+// 影响。此处独立实现 UTF-8 编码（与 parsePy 内部版本逐字节一致）。
+globalThis.__pyStrToBytes = function strToBytes(s){
+  const b = [];
+  for(let i = 0; i < s.length; i++){
+    const cp = s.codePointAt(i);
+    if(cp > 0xffff) i++;
+    if(cp < 0x80) b.push(cp);
+    else if(cp < 0x800){ b.push(0xc0 | (cp >> 6), 0x80 | (cp & 63)); }
+    else if(cp < 0x10000){ b.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)); }
+    else { b.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)); }
+  }
+  return b;
+};
 globalThis.__pyParseRaw = parsePy; // 裸 token 解析器(引擎内部用)
 globalThis.__pyParse = (src) => parsePy(lexPy(src)); // 字符串便捷入口(测试用)
 globalThis.__pyErr = PyErr;

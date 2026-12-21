@@ -1,0 +1,337 @@
+--- samjs3/py.js
++++ samjs3/py.js
+@@ -1604,11 +1650,20 @@ class Interp {
+   }
+ 
+   runTop(code, isReplBlock){
++    // [v1.21.58] 保存源码行表（traceback 回显用）
++    this.srcLines = String(code == null ? '' : code).split('\n');
++    this.curLine = 0;
++    this.tb.length = 0;
+     let prog;
+     try { prog = parsePy(lexPy(code)); }
+     catch(e){
+       if(e instanceof LexErr){
+-        return {ok: false, code: 1, error: '  File "<string>", line ' + (e.line || 1) + '\n' + (e.msg.startsWith('invalid') || e.msg.startsWith('unindent') ? 'IndentationError: ' : 'SyntaxError: ') + e.msg + '\n'};
++        // [v1.21.58] 语法错误也回显出错源码行
++        const ln = e.line || 1;
++        const stx = this.srcLineText(ln);
++        return {ok: false, code: 1, error: '  File "<string>", line ' + ln + '\n'
++          + (stx ? '    ' + stx + '\n' : '')
++          + (e.msg.startsWith('invalid') || e.msg.startsWith('unindent') ? 'IndentationError: ' : 'SyntaxError: ') + e.msg + '\n'};
+       }
+       throw e;
+     }
+@@ -3521,8 +4017,46 @@ const callValue = globalThis.__pyCall, getAttr = globalThis.__pyGetAttr, setAttr
+ // [v1.21.45] operator 下标/包含引擎引用
+ const pyGetIndex = globalThis.__pyGetIndex, pySetIndex = globalThis.__pySetIndex,
+       pyIndexNorm = globalThis.__pyIndexNorm, pyContains = globalThis.__pyContains;
++// [v1.21.55] 切片/ndarray 基座（第 2 部分定义、此处引入）
++const __nd = globalThis.__pyNd;
++const PySliceObj = __nd.PySliceObj, ELLIPSIS_OBJ = __nd.ELLIPSIS_OBJ, mkNd = __nd.mkNd, ndFromNested = __nd.ndFromNested, ndScalar = __nd.ndScalar;
++const ndToList = __nd.ndToList, ndPyList = __nd.ndPyList, ndRepr = __nd.ndRepr, ndIter = __nd.ndIter, ndGetItem = __nd.ndGetItem;
++const ndSetItem = __nd.ndSetItem, ndAstype = __nd.ndAstype, ndReduce = __nd.ndReduce, ndStd = __nd.ndStd, ndUnary = __nd.ndUnary;
++const ndZip = __nd.ndZip, ndShapeOf = __nd.ndShapeOf, ndFlatten = __nd.ndFlatten, ndSizeOf = __nd.ndSizeOf, ndStridesOf = __nd.ndStridesOf;
++const ndNum = __nd.ndNum, ndLooksInt = __nd.ndLooksInt, ndAxisSel = __nd.ndAxisSel, ndSelectors = __nd.ndSelectors, ndBroadcastShape = __nd.ndBroadcastShape;
+ // [v1.21.44] ast/zipfile 模块所需引擎引用（上游同步引入）
+ const lexPy = globalThis.__pyLex, parsePy = globalThis.__pyParseRaw, LexErr = globalThis.__pyLexErr;
++/* [v1.21.55] fmtTime 提升到模块级：datetime 与 time 两个工厂都要用 */
++function pad2(n){ return String(n).padStart(2, '0'); }
++    function fmtTime(fmt, d){
++  let out = '';
++  for(let i = 0; i < fmt.length; i++){
++    if(fmt[i] === '%'){
++      const c = fmt[++i];
++      switch(c){
++        case 'Y': out += d.getFullYear(); break;
++        case 'y': out += pad2(d.getFullYear() % 100); break;
++        case 'm': out += pad2(d.getMonth() + 1); break;
++        case 'd': out += pad2(d.getDate()); break;
++        case 'H': out += pad2(d.getHours()); break;
++        case 'M': out += pad2(d.getMinutes()); break;
++        case 'S': out += pad2(d.getSeconds()); break;
++        case 'A': out += ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][(d.getDay() + 6) % 7]; break;
++        case 'a': out += ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][(d.getDay() + 6) % 7]; break;
++        case 'B': out += ['January','February','March','April','May','June','July','August','September','October','November','December'][d.getMonth()]; break;
++        case 'b': out += ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()]; break;
++        case '%': out += '%'; break;
++        case 'F': out += pad2(d.getFullYear()) + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); break;
++        case 'T': out += pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); break;
++        default: out += '%' + c;
++      }
++      continue;
++    }
++    out += fmt[i];
++  }
++  return out;
++}
++
+ 
+ /* ---------------- 手写哈希算法 ---------------- */
+ function md5hex(b){
+@@ -4994,11 +5614,26 @@ globalThis.__pyModules = {
+       while(Date.now() < until){}
+       return null;
+     });
+-    N('strftime', (a) => fmtTime(pyStr(a[0]), new Date()));
+-    N('localtime', () => {
+-      const d = new Date();
+-      return new Tup([d.getFullYear(), d.getMonth() + 1, d.getDay(), d.getHours(), d.getMinutes(), d.getSeconds(), (d.getDay() + 6) % 7 + 1, dayOfYear(d), 0]);
+-    });
++    // [v1.21.55] strftime 支持第二参（struct_time / 9 元组），此前只会格式化当前时刻
++    const tupToDate = (t) => {
++      const arr = (t && t.__tup) ? t.a : (Array.isArray(t) ? t : null);
++      if(!arr || arr.length < 6) return new Date();
++      return new Date(pyToNum(arr[0]), pyToNum(arr[1]) - 1, pyToNum(arr[2]),
++                      pyToNum(arr[3]), pyToNum(arr[4]), Math.floor(pyToNum(arr[5])));
++    };
++    const structOf = (d) => {
++      const o = {__pyobj__: true, tm_year: d.getFullYear(), tm_mon: d.getMonth() + 1, tm_mday: d.getDate(),
++                 tm_hour: d.getHours(), tm_min: d.getMinutes(), tm_sec: d.getSeconds(),
++                 tm_wday: (d.getDay() + 6) % 7, tm_yday: dayOfYear(d), tm_isdst: 0};
++      return new Tup([o.tm_year, o.tm_mon, o.tm_mday, o.tm_hour, o.tm_min, o.tm_sec, o.tm_wday, o.tm_yday, 0]);
++    };
++    N('strftime', (a) => fmtTime(pyStr(a[0]), a.length > 1 ? tupToDate(a[1]) : new Date()));
++    N('gmtime', (a) => structOf(new Date((a.length ? pyToNum(a[0]) : Date.now() / 1000) * 1000)));
++    N('localtime', (a) => structOf(a.length ? new Date(pyToNum(a[0]) * 1000) : new Date()));
++    N('monotonic', () => Date.now() / 1000);
++    N('perf_counter', () => Date.now() / 1000);
++    N('time_ns', () => Date.now() * 1e6);
++    N('process_time', () => 0);
+     N('ctime', () => new Date().toString());
+     N('mktime', () => Math.floor(Date.now() / 1000));
+     return m;
+@@ -6793,7 +8462,71 @@ globalThis.__pyModules = {
+       for(const k of Object.keys(iv.fs)) if(k.startsWith(pre)) return true;
+       return false;
+     };
++    // [v1.21.55] 文件 mtime：内容哈希变化即刷新（虚拟 FS 无真实 inode）
++    const mtOf = (b) => {
++      if(!iv.fsmt) iv.fsmt = {};
++      const cur = String(iv.fs[b] == null ? '' : iv.fs[b]);
++      let h = 0;
++      for(let i = 0; i < cur.length; i++) h = (h * 131 + cur.charCodeAt(i)) % 1000000007;
++      const prev = iv.fsmt[b];
++      if(!prev || prev[0] !== h){
++        const now = Math.floor(Date.now() / 1000);
++        iv.fsmt[b] = [h, prev ? Math.max(now, prev[1] + 1) : now];
++      }
++      return iv.fsmt[b][1];
++    };
++    const mkStat = (p) => {
++      const b = normWs(p);
++      const isFile = wsHas(b), isDir = wsIsDir(b);
++      if(!isFile && !isDir) throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + pyStr(p) + "'");
++      const size = isFile ? String(iv.fs[b] == null ? '' : iv.fs[b]).length : 0;
++      const mt = isFile ? mtOf(b) : 1700000000;
++      return {__pyobj__: true, st_mode: isFile ? 33188 : 16877, st_size: size,
++              st_mtime: mt, st_atime: mt, st_ctime: mt, st_uid: 0, st_gid: 0, st_ino: 0, st_nlink: 1};
++    };
++    N('stat', (a) => mkStat(a[0]));
++    N('lstat', (a) => mkStat(a[0]));
++    N('getpid', () => 1);
++    N('getppid', () => 0);
++    N('cpu_count', () => 1);
++    N('fsync', () => null);
++    N('fdatasync', () => null);
++    N('replace', (a) => {
++      const from = normWs(pyStr(a[0])), to = normWs(pyStr(a[1]));
++      if(!wsHas(from)) throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + pyStr(a[0]) + "'");
++      iv.fs[to] = iv.fs[from]; delete iv.fs[from]; return null;
++    });
++    N('rename', (a) => m.ns.get('replace').fn(a, {}));
++    N('rmdir', (a) => null);
++    N('walk', (a) => {
++      // [v1.21.55] os.walk：自顶向下生成 (root, dirs, files)
++      const root = normWs(a.length ? pyStr(a[0]) : '');
++      const out = [];
++      const visit = (base) => {
++        const prefix = base ? base + '/' : '';
++        const dirs = new Set(), files = [];
++        for(const p of Object.keys(iv.fs)){
++          if(!p.startsWith(prefix)) continue;
++          const rest = p.slice(prefix.length);
++          if(!rest) continue;
++          const si = rest.indexOf('/');
++          if(si < 0) files.push(rest); else dirs.add(rest.slice(0, si));
++        }
++        const dn = [...dirs].sort();
++        out.push(new Tup([base ? '/' + base : '.', dn, files.sort()]));
++        for(const d of dn) visit(prefix + d);
++      };
++      visit(root);
++      return out;
++    });
+     N('listdir', (a) => {
++      const arg = a.length ? pyStr(a[0]) : '.';
++      // [v1.21.55] 对文件调 listdir 必须抛 NotADirectoryError（旧版静默返回 []，
++      // 导致文件/目录判定完全失效，遍历统计为 0）
++      if(wsHas(arg) && !wsIsDir(arg))
++        throw new PyErr('NotADirectoryError', "[Errno 20] Not a directory: '" + arg + "'");
++      if(!wsHas(arg) && !wsIsDir(arg))
++        throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + arg + "'");
+       const base = normWs(a.length ? pyStr(a[0]) : '.');
+       const prefix = base ? base + '/' : '';
+       const names = new Set();
+@@ -6837,12 +8578,68 @@ globalThis.__pyModules = {
+       return new Tup([s.slice(0, i), s.slice(i)]);
+     });
+     m.ns.set('path', path);
++    // [v1.21.57] os 补件
++    const envD = new PyDict();
++    for(const k2 of Object.keys(iv.env || {})) envD.m.set(hashKey(k2), [k2, String(iv.env[k2])]);
++    m.ns.set('environ', envD);
++    m.ns.set('name', 'posix');
++    m.ns.set('curdir', '.');
++    m.ns.set('pardir', '..');
++    N('urandom', (a) => { const n2 = Math.trunc(pyToNum(a[0])); const out = []; for(let i = 0; i < n2; i++) out.push(Math.floor(Math.random() * 256)); return out; });
++    N('chdir', () => null);
++    N('getlogin', () => 'user');
++    N('uname', () => ({__pyobj__: true, sysname: 'Linux', nodename: 'samjs', release: '6.8.0', version: '#1', machine: 'x86_64'}));
++    N('scandir', (a) => {
++      const base = normWs(a.length ? pyStr(a[0]) : '');
++      const prefix = base ? base + '/' : '';
++      const seen = new Set(), out = [];
++      for(const p of Object.keys(iv.fs)){
++        if(!p.startsWith(prefix)) continue;
++        const rest = p.slice(prefix.length);
++        if(!rest) continue;
++        const si = rest.indexOf('/');
++        const nm = si < 0 ? rest : rest.slice(0, si);
++        if(seen.has(nm)) continue;
++        seen.add(nm);
++        const isDir = si >= 0;
++        out.push({__pyobj__: true, name: nm, path: (base ? '/' + base : '') + '/' + nm,
++                  is_file: new PyNative('is_file', () => !isDir), is_dir: new PyNative('is_dir', () => isDir),
++                  stat: new PyNative('stat', () => mkStat(nm)), __enter__: new PyNative('__enter__', () => null), __exit__: new PyNative('__exit__', () => false)});
++      }
++      return out;
++    });
++    N('popen', () => { throw new PyErr('OSError', '自研引擎不支持 os.popen'); });
+     return m;
+   },
+   sys(iv){
+     const m = new PyModule('sys');
+     const argv = new Tup(iv.argv.map(x => x));
+     m.ns.set('argv', argv);
++    // [v1.21.57] sys 调试/元信息面（settrace 等此前全缺，一行 sys.settrace(None) 就炸）
++    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
++    N('settrace', () => null);
++    N('gettrace', () => null);
++    N('setprofile', () => null);
++    N('getprofile', () => null);
++    N('_getframe', () => ({__pyobj__: true,
++      f_code: {__pyobj__: true, co_name: '<module>', co_filename: '<string>', co_firstlineno: 1},
++      f_lineno: 1, f_back: null, f_globals: null, f_locals: null}));
++    N('getsizeof', (a) => { const v = a[0]; if(typeof v === 'string') return 49 + 2 * v.length;
++      if(Array.isArray(v)) return 56 + 8 * v.length; if(typeof v === 'number') return 28; return 48; });
++    N('intern', (a) => a[0]);
++    N('getrecursionlimit', () => 1000);
++    N('setrecursionlimit', () => null);
++    N('getdefaultencoding', () => 'utf-8');
++    N('getfilesystemencoding', () => 'utf-8');
++    N('displayhook', () => null);
++    N('excepthook', () => null);
++    N('is_finalizing', () => false);
++    N('getwindowsversion', () => new Tup([10, 0, 0]));
++    N('getrefcount', () => 2);
++    m.ns.set('byteorder', 'little');
++    m.ns.set('float_info', {__pyobj__: true, epsilon: Number.EPSILON, max: Number.MAX_VALUE, min: Number.MIN_VALUE, dig: 15, mant_dig: 53, max_exp: 1024, min_exp: -1021});
++    m.ns.set('int_info', {__pyobj__: true, bits_per_digit: 30, sizeof_digit: 4, default_max_str_digits: 4300});
++    m.ns.set('hash_info', {__pyobj__: true, width: 64, modulus: 2305843009213693951, inf: 314159, nan: 0});
+     m.ns.set('stdout', {__pystdout: true});
+     m.ns.set('stderr', {__pystderr: true});
+     m.ns.set('stdin', {__pystdin: true});
+@@ -6866,6 +8663,13 @@ globalThis.__pyModules = {
+     const nums = (a) => collectIter(iv, a[0], 0).map(pyToNum);
+     N('mean', (a) => { const xs = nums(a); if(!xs.length) throw new PyErr('StatisticsError', 'mean requires at least one data point'); return xs.reduce((x, y) => x + y, 0) / xs.length; });
+     N('median', (a) => { const xs = nums(a).sort((x, y) => x - y); if(!xs.length) throw new PyErr('StatisticsError', 'no median for empty data'); const mid = Math.floor(xs.length / 2); return xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2; });
++    // [v1.21.57] statistics 补件
++    N('median_low', (a) => { const xs = nums(a).sort((x, y) => x - y); if(!xs.length) throw new PyErr('StatisticsError', 'no median for empty data'); return xs[Math.floor((xs.length - 1) / 2)]; });
++    N('median_high', (a) => { const xs = nums(a).sort((x, y) => x - y); if(!xs.length) throw new PyErr('StatisticsError', 'no median for empty data'); return xs[Math.ceil((xs.length - 1) / 2)]; });
++    N('fmean', (a) => { const xs = nums(a); if(!xs.length) throw new PyErr('StatisticsError', 'fmean requires at least one data point'); return xs.reduce((x, y) => x + y, 0) / xs.length; });
++    N('geometric_mean', (a) => { const xs = nums(a); if(!xs.length) throw new PyErr('StatisticsError', 'empty'); let p2 = 1; for(const v of xs) p2 *= v; return Math.pow(p2, 1 / xs.length); });
++    N('median_grouped', (a) => { const xs = nums(a).sort((x, y) => x - y); const mid = Math.floor(xs.length / 2); return xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2; });
++    N('mode', (a) => { const xs = collectIter(iv, a[0], 0); const c = new Map(); for(const v of xs){ const k2 = pyStr(v); c.set(k2, (c.get(k2) || 0) + 1); } let best = null, bc = 0; for(const [k2, v] of c) if(v > bc){ bc = v; best = k2; } return best; });
+     N('mode', (a) => { const xs = nums(a); const cnt = new Map(); for(const x of xs) cnt.set(x, (cnt.get(x) || 0) + 1); let best = xs[0], bc = 0; for(const [k2, c] of cnt) if(c > bc){ bc = c; best = k2; } return best; });
+     N('stdev', (a) => { const xs = nums(a); const mu = xs.reduce((x, y) => x + y, 0) / xs.length; return Math.sqrt(xs.reduce((s, x) => s + (x - mu) ** 2, 0) / (xs.length - 1)); });
+     N('pstdev', (a) => { const xs = nums(a); const mu = xs.reduce((x, y) => x + y, 0) / xs.length; return Math.sqrt(xs.reduce((s, x) => s + (x - mu) ** 2, 0) / xs.length); });
+@@ -6882,6 +8686,13 @@ globalThis.__pyModules = {
+   base64(iv){
+     const m = new PyModule('base64');
+     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
++    // [v1.21.57] encodebytes/decodebytes（PEM 常用）
++    const encB = (v) => { const s2 = pyStr(v); const b = (typeof Buffer !== 'undefined') ? Buffer.from(s2, 'utf8').toString('base64') : btoa(unescape(encodeURIComponent(s2)));
++      return b.replace(/(.{76})/g, '$1\n') + '\n'; };
++    const decB = (v) => { const s2 = pyStr(v).replace(/\s+/g, '');
++      return (typeof Buffer !== 'undefined') ? Buffer.from(s2, 'base64').toString('utf8') : decodeURIComponent(escape(atob(s2))); };
++    N('encodebytes', (a) => encB(a[0]));
++    N('decodebytes', (a) => decB(a[0]));
+     const B64CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+     const toB = (v) => {
+       if(v && v.__pybytes) return v.b.slice();
+@@ -7687,6 +9498,10 @@ globalThis.__pyModules = {
+   copy(iv){
+     const m = new PyModule('copy');
+     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
++    // copy.Error 作为异常类（except copy.Error 可捕获）
++    const CopyError = new PyClass('Error', null);
++    CopyError.builtinExc = true;
++    m.ns.set('Error', CopyError);
+     const shallow = (v) => {
+       if(Array.isArray(v)) return v.slice();
+       if(v && v.__pydict){ const d = new PyDict(); for(const [h, p] of v.m) d.m.set(h, p); return d; }
+@@ -8444,10 +10259,51 @@ globalThis.__pyModules = {
+     errMod.ns.set('HTTPError', httpErrCls);
+     m.ns.set('error', errMod);
+     // urllib.request submodule
++    // [v1.21.55] 桥到 requests 中继（此前直接抛 URLError，urllib 系代码全废）
+     const reqMod = new PyModule('request');
+     const NR = (n2, f2) => reqMod.ns.set(n2, new PyNative(n2, f2));
+-    NR('urlopen', (a) => { throw new PyErr('URLError', 'urllib.request: SamJS 环境不支持直接网络请求, 请使用 http 工具'); });
+-    NR('Request', (a) => ({ __pyobj__: true, url: pyStr(a[0]), headers: {}, data: null }));
++    const reqBridge = (meth, args, kw) => {
++      const fac = globalThis.__pyModules && globalThis.__pyModules.requests;
++      if(!fac) throw new PyErr('URLError', 'urllib.request: 网络桥未注入（requests 不可用）');
++      const rm = fac(iv);
++      const f = rm.ns.get(meth);
++      if(!f) throw new PyErr('URLError', 'urllib.request: 中继不支持 ' + meth);
++      return f.fn ? f.fn(args, kw || {}) : callValue(f, args, kw || {}, 0);
++    };
++    const wrapResp = (resp) => {
++      if(!resp) throw new PyErr('URLError', 'urllib.request: 空响应');
++      const o = {__pyobj__: true, status: resp.status_code, headers: resp.headers,
++                 url: resp.url, text: resp.text, reason: resp.reason || 'OK'};
++      o.read = new PyNative('read', () => (resp.text === undefined ? '' : String(resp.text)));
++      o.getcode = new PyNative('getcode', () => resp.status_code);
++      o.geturl = new PyNative('geturl', () => resp.url);
++      o.info = new PyNative('info', () => resp.headers);
++      o.close = new PyNative('close', () => null);
++      o.__enter__ = new PyNative('__enter__', () => o);
++      o.__exit__ = new PyNative('__exit__', () => false);
++      return o;
++    };
++    NR('urlopen', (a, kw) => {
++      const target = a[0];
++      const url = (target && target.__pyobj__ && target.url) ? target.url : pyStr(target);
++      const hdrs = (target && target.__pyobj__ && target.headers) ? {headers: target.headers} : {};
++      const data = (target && target.__pyobj__ && target.data) ? target.data : (a.length > 1 ? a[1] : null);
++      const method = (kw && kw.method) || (data ? 'post' : (target && target.__pyobj__ && target.method) || 'get');
++      const args = [url];
++      if(data !== null && data !== undefined) args.push(data);
++      return wrapResp(reqBridge(String(method).toLowerCase(), args, hdrs));
++    });
++    NR('urlretrieve', (a, kw) => {
++      const r = wrapResp(reqBridge('get', [pyStr(a[0])], {}));
++      if(a.length > 1) iv.fs[String(a[1])] = r.text;
++      return new Tup([pyStr(a[1] === undefined ? '' : a[1]), r.headers]);
++    });
++    NR('Request', (a, kw) => ({
++      __pyobj__: true, url: pyStr(a[0]),
++      headers: kw && kw.headers && kw.headers.__pydict ? Object.fromEntries([...kw.headers.m.values()].map(([k, v]) => [String(k), pyStr(v)])) : (kw && kw.headers) || {},
++      data: (kw && kw.data !== undefined) ? kw.data : (a.length > 1 ? a[1] : null),
++      method: (kw && kw.method) || 'GET'
++    }));
+     m.ns.set('request', reqMod);
+     return m;
+   },

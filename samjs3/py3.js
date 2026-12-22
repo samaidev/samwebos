@@ -2660,6 +2660,7 @@ globalThis.__pyModules = {
           return pushObj(sp);
         });
         sObj.move = new PyNative('move', (aa, kw2) => {
+          bumpUI();   // [v1.21.101] 数据变了就标脏：否则 liveapp/常驻窗口不重发场景，画面停在旧位置
           const o = kw2 || {};
           chk(o, AL.move, 'move');
           const idStr = txt(o.id !== undefined ? o.id : aa[0]).slice(0, 64);
@@ -2693,6 +2694,7 @@ globalThis.__pyModules = {
           return sObj;
         });
         sObj.fog = new PyNative('fog', (aa, kw2) => {
+          bumpUI();   // [v1.21.101] 数据变了就标脏：否则 liveapp/常驻窗口不重发场景，画面停在旧位置
           const o = kw2 || {};
           chk(o, AL.fog, 'fog');
           return setFog(
@@ -2702,6 +2704,7 @@ globalThis.__pyModules = {
           );
         });
         sObj.light = new PyNative('light', (aa, kw2) => {
+          bumpUI();   // [v1.21.101] 数据变了就标脏：否则 liveapp/常驻窗口不重发场景，画面停在旧位置
           const o = kw2 || {};
           chk(o, AL.light, 'light');
           return addLight(
@@ -2712,6 +2715,7 @@ globalThis.__pyModules = {
           );
         });
         sObj.camera = new PyNative('camera', (aa, kw2) => {
+          bumpUI();   // [v1.21.101] 数据变了就标脏：否则 liveapp/常驻窗口不重发场景，画面停在旧位置
           const o = kw2 || {};
           chk(o, AL.camera, 'camera');
           const r3 = setCam(
@@ -2859,6 +2863,7 @@ globalThis.__pyModules = {
         // 注意：动画值只在渲染侧生效，Python 里读 car.pos 仍是原值；
         // 需要读实时位置就用 s.move() 自己推进。
         sObj.tween = new PyNative('tween', (aa, kw2) => {
+          bumpUI();   // [v1.21.101] 数据变了就标脏：否则 liveapp/常驻窗口不重发场景，画面停在旧位置
           const o = kw2 || {};
           chk(o, AL.tween, 'tween');
           const idStr = txt(o.id !== undefined ? o.id : aa[0]).slice(0, 64);

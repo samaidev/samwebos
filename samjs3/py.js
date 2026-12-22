@@ -2392,7 +2392,7 @@ class Interp {
     };
     const local = loadLocal(name);
     if(local) return local;
-    throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (内置: math random json hashlib string time datetime re itertools collections functools os sys statistics numpy heapq svc gui; 或工作区/site-packages 本地 .py)");
+    throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (内置: math random json hashlib string time datetime re itertools collections functools os sys statistics numpy heapq svc gui liveapp; 或工作区/site-packages 本地 .py)");
   }
 
   /* --- 表达式求值 --- */
@@ -5800,35 +5800,157 @@ globalThis.__pyModules = {
         push({ k: 'table', rows: out, head: a[1] === undefined ? true : !!a[1] });
         return null;
       });
-      obj.chart = new PyNative('chart', (a) => {
-        // chart(kind, series)：series = [[x,y],...] 或 {'名字': [[x,y],...]} 或 [[x,y],...]
-        const kind = txt(a[0]) || 'line';
-        const src = a[1];
+      obj.chart = new PyNative('chart', (a, kw) => {
+        // chart(kind, series, name=None)：kind = line/bar/pie/doughnut
+        // series 按形状自动识别（不再要求用户猜写法）：
+        //   1) [[x, y], ...]                       单序列；x 可以是数字，也可以是字符串标签
+        //   2) [y1, y2, ...]                       单序列，x 自动取 0..n-1
+        //   3) {"上证": [[x,y],...], "深证": [...]}  多序列（key = 系列名）
+        //   4) {"name": "上证", "points": [...]}    单序列规格（也认 data/values/y）
+        //   5) [[[x,y],...], [[x,y],...]]          多序列（无名，自动 系列1/2/3）
+        // 之前三个坑：dict 名被当成 key 丢了、多组 pairs 只吃第一组、
+        // 字符串 x 被 num() 换成索引（饼图不再显示「涨/跌/平」）—— 都在这里修。
+        const kind = (txt(a[0]) || 'line').toLowerCase();
         const series = [];
-        const pick = (pts, name) => {
-          const arr = (pts && pts.__tup) ? pts.a : (Array.isArray(pts) ? pts : []);
+        const asList = (v) => {
+          if(!v) return null;
+          if(v.__tup) return v.a;
+          if(Array.isArray(v)) return v;
+          return null;
+        };
+        const isScalar = (v) => v === null || v === undefined ||
+          typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean';
+        const isPairLike = (v) => {
+          const arr = asList(v);
+          if(!arr || arr.length !== 2) return false;
+          return isScalar(arr[0]) && isScalar(arr[1]);
+        };
+        const isPointSeq = (v) => {
+          const arr = asList(v);
+          if(!arr || !arr.length) return false;
+          if(isPairLike(arr[0])) return true;
+          const in0 = asList(arr[0]);
+          return !!(in0 && in0.length === 1);   // [(x,), (x,)] 也当点集
+        };
+        const isSeriesSeq = (v) => {
+          const arr = asList(v);
+          if(!arr || !arr.length) return false;
+          return isPointSeq(arr[0]);
+        };
+        // x 轴取值：数字/数字串 → 数字；其余 → 原字符串（分类标签）
+        const xOf = (v, i) => {
+          if(typeof v === 'number') return isFinite(v) ? v : i;
+          if(typeof v === 'string'){
+            const s = v.trim();
+            if(s !== '' && isFinite(Number(s))) return Number(s);
+            return v;
+          }
+          let n;
+          try { n = Number(pyToNum(v)); } catch(e){ n = NaN; }
+          if(isFinite(n)) return n;
+          const t = txt(v);
+          return t || i;
+        };
+        const addSeries = (pts, name) => {
+          const arr = asList(pts);
+          if(!arr || !arr.length) return;
           const out = [];
           for(let i = 0; i < arr.length && i < 800; i++){
             const p = arr[i];
-            if(p && p.__tup){ out.push([num(p.a[0], i), num(p.a[1], 0)]); }
-            else if(Array.isArray(p)){ out.push([num(p[0], i), num(p[1], 0)]); }
+            let xv, yv;
+            if(isPairLike(p)){
+              const pa = asList(p);
+              xv = xOf(pa[0], i); yv = num(pa[1], 0);
+            } else if(isScalar(p)){
+              xv = i; yv = num(p, 0);
+            } else {
+              const pa = asList(p);
+              if(!pa) continue;
+              xv = xOf(pa[0], i); yv = num(pa[1], 0);
+            }
+            out.push([xv, yv]);
           }
-          if(out.length) series.push({ name: name || '', points: out });
+          if(out.length) series.push({ name: String(name == null ? '' : name), points: out });
         };
-        if(src && src.__pydict && src.m){
-          // PyDict 的 Map 键是 hashKey 结果（字符串键带 's:' 前缀），
-          // 部分路径的 value 是 [原键, 真值] 二元组 —— 两种都还原
-          for(const [hk, hv] of src.m){
-            let nm = (typeof hk === 'string' && hk.indexOf('s:') === 0) ? hk.slice(2) : txt(hk);
-            let val = hv;
-            if(Array.isArray(hv) && hv.length === 2 && hv[0] === nm) val = hv[1];
-            else if(hv && hv.__tup && hv.a && hv.a.length === 2 && hv.a[0] === nm) val = hv.a[1];
-            pick(val, nm);
-          }
-        } else {
-          pick(src, '');
+        // PyDict 的 Map 键是 hashKey（'s:xxx'），值有时是 [原键, 真值] 二元组
+        const dKey = (k) => (typeof k === 'string' && k.indexOf('s:') === 0) ? k.slice(2) : txt(k);
+        const dVal = (k, v) => {
+          const nm = dKey(k);
+          if(Array.isArray(v) && v.length === 2 && v[0] === nm) return v[1];
+          if(v && v.__tup && v.a && v.a.length === 2 && v.a[0] === nm) return v.a[1];
+          return v;
+        };
+        const src0 = a[1];
+        // 兼容两种位置参数：chart(kind, s, name, w, h) 与老的 chart(kind, s, w, h)
+        let argName = '', argW = 0, argH = 0;
+        if(typeof a[2] === 'number'){ argW = a[2]; argH = num(a[3], 0); }
+        else {
+          if(a[2] != null && !(a[2] && (a[2].__pydict || a[2].__tup || Array.isArray(a[2])))) argName = txt(a[2]);
+          argW = num(a[3], 0); argH = num(a[4], 0);
         }
-        push({ k: 'chart', kind: kind, series: series.slice(0, 6), w: num(a[2], 0), h: num(a[3], 0) });
+        const kwName = (kw && kw.name != null) ? txt(kw.name) : argName;
+        if(src0 && src0.__pydict && src0.m){
+          // 0) 最直觉的饼图写法：{"涨": 3, "跌": 1, "平": 2} —— 类别 → 数值
+          let allScalar = true, anyScalar = false;
+          for(const [hk, hv] of src0.m){
+            const nm = dKey(hk);
+            if(nm === 'name' || nm === 'title' || nm === 'label' || nm === 'points' ||
+               nm === 'data' || nm === 'values' || nm === 'y' || nm === 'series'){
+              allScalar = false; break;
+            }
+            if(isScalar(dVal(hk, hv))) anyScalar = true;
+            else { allScalar = false; break; }
+          }
+          if(allScalar && anyScalar){
+            const pts = [];
+            for(const [hk, hv] of src0.m) pts.push([dKey(hk), dVal(hk, hv)]);
+            addSeries(pts, kwName);
+            push({ k: 'chart', kind: kind, series: series.slice(0, 6), w: argW, h: argH });
+            return null;
+          }
+          // 先看是不是「单序列规格 dict」
+          let specName = '', specPts = null, hasSpec = false;
+          for(const [hk, hv] of src0.m){
+            const nm = dKey(hk);
+            if(nm === 'name' || nm === 'title' || nm === 'label'){
+              specName = txt(dVal(hk, hv));
+            } else if(nm === 'points' || nm === 'data' || nm === 'values' || nm === 'y' || nm === 'series'){
+              const v = dVal(hk, hv);
+              if(v && v.__pydict) continue;   // {series: {...按名}} 交给下面的映射分支
+              specPts = v; hasSpec = true;
+            }
+          }
+          if(hasSpec){
+            addSeries(specPts, kwName || specName);
+          } else {
+            for(const [hk, hv] of src0.m){
+              const nm = dKey(hk);
+              const v = dVal(hk, hv);
+              if(v && v.__pydict){
+                // 嵌套规格：{'上证': {'points': [...], 'name': '...'}}
+                let innerName = nm, innerPts = null;
+                for(const [hk2, hv2] of v.m){
+                  const nm2 = dKey(hk2);
+                  if(nm2 === 'points' || nm2 === 'data' || nm2 === 'values' || nm2 === 'y') innerPts = dVal(hk2, hv2);
+                  else if(nm2 === 'name' || nm2 === 'title') innerName = txt(dVal(hk2, hv2));
+                }
+                if(innerPts) addSeries(innerPts, innerName);
+              } else {
+                addSeries(v, nm);
+              }
+            }
+          }
+        } else if(src0 && isSeriesSeq(src0)){
+          const arr = asList(src0);
+          for(let i = 0; i < arr.length && i < 6; i++) addSeries(arr[i], '系列' + (i + 1));
+        } else if(src0){
+          addSeries(src0, kwName);
+        }
+        if(!series.length && (kind === 'pie' || kind === 'doughnut')){
+          // 饼图空数据也要给个能看的占位，避免整块空白
+          series.push({ name: '', points: [['无数据', 1]] });
+        }
+        push({ k: 'chart', kind: kind, series: series.slice(0, 6), w: argW, h: argH });
         return null;
       });
       obj.button = new PyNative('button', (a) => {
@@ -5862,9 +5984,89 @@ globalThis.__pyModules = {
     N('close_all', () => { const r = root(); r.wins.length = 0; r.cbs = {}; return null; });
     N('count', () => root().wins.length);
     // 只读快照（给 Python 侧自检/调试用，形式和 JS 层收到的一致）
-    N('snapshot', () => JSON.stringify(root().wins).slice(0, 2000));
+    // 快照：默认整个窗口树（放宽到 6 万字符，图表多点也不会被截断）；
+    // 传 win_id 只取那一个窗口。仍然可能是合法 JSON 之外的截断，故用 JSON 序列化结果直接回传。
+    N('snapshot', (a) => {
+      const r = root();
+      const wid = (a[0] === null || a[0] === undefined) ? null : Number(pyToNum(a[0]));
+      let body;
+      if(wid !== null){
+        const wv = findWin(wid);
+        if(!wv) return 'null';
+        body = JSON.stringify(wv);
+      } else {
+        body = JSON.stringify(r.wins);
+      }
+      if(body.length <= 60000) return body;
+      // 实在太大：按窗口切成数组仍然超限时，退化为「结构摘要」
+      return JSON.stringify({ truncated: true, chars: body.length,
+        wins: r.wins.map((w) => ({ id: w.id, title: w.title, items: w.items.length })) });
+    });
     m.ns.set('__doc__', '端内窗口层：w = gui.win("标题", 宽, 高) → '
-      + 'w.text/heading/keyval/table/chart/image/progress/button/divider/clear/close');
+      + 'w.text/heading/keyval/table/image/progress/button/divider/clear/close；'
+      + 'w.chart(kind, series, name=None) 里 kind=line/bar/pie/doughnut，series 支持 '
+      + '[[x,y],...] / [y,...] / {"系列名": [[x,y],...]} / {"name":..,"points":[...]} / '
+      + '[[[x,y],...],[[x,y],...]] / {"涨":3,"跌":1}（饼图的类别:数值）；'
+      + 'x 可以是字符串标签（柱图/饼图会原样显示）；gui.snapshot(win_id=None) 取 JSON');
+    return m;
+  },
+
+  // [v1.21.76] liveapp —— 应用展示层：把写好的一组 gui 窗口「发布」成一个可复用的小应用。
+  // 定位：gui 解决「这一次能画界面」，liveapp 解决「下次还能一键打开、还能钉到九宫格」。
+  // 全部是端内事件：Py 只登记意图（open/add/del/...），页面据此操作 UI/清单，
+  // 没有网络请求、没有服务端渲染、脚本本体一直在小程序工作区里。
+  liveapp(iv){
+    const m = new PyModule('liveapp');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const root = () => {
+      if(!iv.__la) iv.__la = { events: [], seq: 0, cache: [], opened: '' };
+      return iv.__la;
+    };
+    const txt = (v) => (v === null || v === undefined) ? '' : (typeof v === 'string' ? v : String(v));
+    const opt = (v) => { const s = txt(v); return s === 'None' ? '' : s; };
+    const fire = (action, url, extra) => {
+      const r = root();
+      const ev = Object.assign({ seq: ++r.seq, action: action, url: txt(url) }, extra || {});
+      r.events.push(ev);
+      if(r.events.length > 30) r.events.splice(0, r.events.length - 30);
+      if(action === 'open') r.opened = ev.url;
+      if(action === 'close') r.opened = '';
+      return null;
+    };
+
+    // 打开一个 app：url 可以是工作区脚本路径（如 "apps/stock.py"），也可以是 http(s) 网页
+    N('open', (a) => fire('open', a[0], { title: opt(a[1]) }));
+    // 关闭当前 liveapp 页面
+    N('close', () => fire('close', ''));
+    // 让页面重新执行脚本（相当于「重跑一次」）
+    N('refresh', () => fire('refresh', ''));
+    // 请求页面截一张当前应用界面（页面返回后由端内保存）
+    N('screen', () => fire('screen', ''));
+    // 最大化/还原（True/False；不传默认最大化）
+    N('maximize', (a) => fire('maximize', '', { on: (a[0] === undefined || a[0] === null) ? true : !!a[0] }));
+    // 用内置浏览器打开某个 url（只对 http(s) 有意义）
+    N('urlopen', (a) => fire('urlopen', a[0]));
+    // 把这个 app 钉到九宫格（持久化；服务端有账号时同步到数据库）
+    N('add', (a) => fire('add', a[0], { title: opt(a[1]), icon: opt(a[2]) }));
+    N('pin', (a) => fire('add', a[0], { title: opt(a[1]), icon: opt(a[2]) }));
+    // 从九宫格删掉（按 id、或按 url 都行）。注意 del 是 Python 关键字，
+    // 写成 x.del() 本身就是语法错误，所以正式名用 remove / unpin
+    N('del', (a) => fire('del', '', { id: txt(a[0]) }));
+    N('remove', (a) => fire('del', '', { id: txt(a[0]) }));
+    N('unpin', (a) => fire('del', '', { id: txt(a[0]) }));
+
+    // 当前正在展示的 app url（没开则空串）
+    N('current', () => root().opened);
+    // 九宫格清单（页面注入的只读缓存）：[{'id','url','title','kind'}]
+    N('list', () => {
+      const r = root();
+      return r.cache.map((x) => JSON.stringify(x)).slice(0, 24);
+    });
+    N('count', () => root().cache.length);
+
+    m.ns.set('__doc__', '端内应用层：liveapp.open("apps/x.py", "标题") 把 gui 应用展示给用户；'
+      + 'liveapp.add(url) 钉到九宫格 / del(id) 移除 / refresh() 重跑 / screen() 截图 / '
+      + 'maximize(True) 全屏 / urlopen(url) 内置浏览器打开 / close() 关闭当前页面');
     return m;
   },
 

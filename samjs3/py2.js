@@ -518,6 +518,43 @@ class Interp {
     else this.write(path, content);
   }
 
+  // [v1.21.74] 常驻任务单次执行（svc 任务表的驱动单元）。
+  // 与 runTop 的区别：不解析源码、复用现有函数对象、预算收紧到 120 万步
+  // （≈0.3s），因为 tick 每 500ms 一次，任务函数一旦死循环就会把主线程拖死。
+  callTask(fn){
+    const sSteps = this.steps, sBudget = this.stepBudget;
+    const sInTask = this.__inTask, sLine = this.curLine;
+    const sTb = this.tb.slice(), sSrc = this.srcLines;
+    this.steps = 0;
+    this.stepBudget = Math.min(sBudget > 0 ? sBudget : 1200000, 1200000);
+    this.__inTask = true;
+    this.tb.length = 0;
+    try {
+      callValue(fn, [], {}, 0);
+      return { ok: true };
+    } catch(e){
+      // [v1.21.74] 任务里发网络：requests 依赖宿主异步取数（NeedNetSig 挂起重放），
+      // tick 是同步的单次调用，接不住重放 → 明确指路，而不是吐 [object Object]
+      if(e && (e.__neednet || (this.NeedNetSig && e instanceof this.NeedNetSig))){
+        return { ok: false, neednet: true, error: '常驻任务里不能直接发网络请求'
+          + '（requests 需要宿主异步取数后整段重放，只在 python_exec 里可用）。'
+          + '请在 python_exec 里先把数据取回来存进变量/文件，任务里只做本地计算整理。' };
+      }
+      let msg;
+      try {
+        msg = (e && e.__pyerr && typeof this.tbText === 'function') ? this.tbText(e)
+          : (String((e && e.type) || 'Error') + ': ' + String((e && e.msg) || (e && e.message) || e));
+      } catch(e2){ msg = String((e && e.message) || e); }
+      return { ok: false, error: msg };
+    } finally {
+      this.steps = sSteps; this.stepBudget = sBudget;
+      this.__inTask = sInTask; this.curLine = sLine;
+      this.srcLines = sSrc;
+      this.tb.length = 0;
+      for(let i = 0; i < sTb.length; i++) this.tb.push(sTb[i]);
+    }
+  }
+
   runTop(code, isReplBlock){
     // [v1.21.58] 保存源码行表（traceback 回显用）
     this.srcLines = String(code == null ? '' : code).split('\n');
@@ -1209,14 +1246,18 @@ class Interp {
     };
     const local = loadLocal(name);
     if(local) return local;
-    throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (内置: math random json hashlib string time datetime re itertools collections functools os sys statistics numpy heapq; 或工作区/site-packages 本地 .py)");
+    throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (内置: math random json hashlib string time datetime re itertools collections functools os sys statistics numpy heapq svc; 或工作区/site-packages 本地 .py)");
   }
 
   /* --- 表达式求值 --- */
   eval(e, env){
     this.steps++;
     if(this.steps > this.stepBudget) throw new PyErr('RuntimeError',
-      '步数预算耗尽（约 5000 万步上限）——代码可能包含死循环或超大计算量，请改写为有界循环');
+      '步数预算耗尽（本次上限 ' + this.stepBudget + ' 步' +
+      (this.__inTask
+        ? '——常驻任务单次只有 120 万步（约 0.1 秒），重活请拆小分批，或改成每轮只处理一小块'
+        : '，约 5000 万步≈主线程 30-60 秒') +
+      '）——代码可能包含死循环或超大计算量，请改写为有界循环');
     switch(e.t){
       case 'num': return e.v;
       case 'str': return e.v;

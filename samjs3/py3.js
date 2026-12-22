@@ -1843,13 +1843,88 @@ globalThis.__pyModules = {
     m.ns.set('capwords', new PyNative('capwords', (a) => pyStr(a[0]).trim().split(/\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ')));
     return m;
   },
+  // [v1.21.74] svc —— 端内常驻任务（「准服务」）
+  // 定位：小程序不能监听端口、不能真开线程、切后台还会被挂起；所以「常驻」
+  // 在这里 = 解释器会话级任务表 + 宿主每 500ms 驱动一次 tick。生命周期与
+  // 当前 chat 页面（会话）一致，前台聊天期间可持续推进，页面销毁即回收。
+  svc(iv){
+    const m = new PyModule('svc');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const tbl = () => { if(!iv.__tasks) iv.__tasks = []; return iv.__tasks; };
+    let seq = 0;
+    const add = (sec, fn, repeat, name) => {
+      if(!fn) throw new PyErr('TypeError', 'svc.every/svc.after 的第 2 个参数必须是可调用对象（函数）');
+      // [v1.21.74] 只有会被宿主 tick 驱动的顶层解释器才能登记任务：
+      // exec/eval 的子解释器不在驱动链上，登记了就是「永不执行的孤儿任务」，
+      // 与其静默失效，不如当场报错讲清楚。
+      if(iv.__tasksDriver !== true) throw new PyErr('RuntimeError',
+        'svc.every/svc.after 只能在顶层 python_exec 代码里登记（exec/eval 的子解释器不参与定时驱动）。'
+        + '请把 svc.every(...) 写在 python_exec 的顶层，函数体里只放纯逻辑。');
+      let s = Number(pyToNum(sec));
+      if(!isFinite(s) || s <= 0) s = 0.05;
+      if(s < 0.05) s = 0.05;
+      const id = ++seq;
+      const t = {
+        id: id, fn: fn, interval: repeat ? s * 1000 : 0,
+        nextAt: Date.now() + s * 1000, repeat: !!repeat,
+        name: String(name === undefined || name === null ? ('task' + id) : name),
+        runs: 0, errors: 0, dead: false, slow: 0
+      };
+      tbl().push(t);
+      return id;
+    };
+    N('every', (a) => add(a[0], a[1], true, a[2]));
+    N('after', (a) => add(a[0], a[1], false, a[2]));
+    N('cancel', (a) => {
+      const id = Number(pyToNum(a[0]));
+      const L = tbl();
+      for(let i = 0; i < L.length; i++) if(L[i].id === id){ L.splice(i, 1); return true; }
+      return false;
+    });
+    N('cancel_all', () => { tbl().length = 0; return null; });
+    N('count', () => tbl().length);
+    N('list', () => {
+      const now = Date.now();
+      return tbl().map(function(t){
+        const eta = t.repeat ? (Math.round(Math.max(0, t.nextAt - now) / 100) / 10) : null;
+        return '#' + t.id + ' ' + t.name + (t.repeat ? (' 每' + (t.interval / 1000) + 's')
+          : ' 一次性') + (eta === null ? '' : (' 下次' + eta + 's后')) +
+          ' 已跑' + t.runs + '次' + (t.errors ? (' 异常' + t.errors + '次') : '') +
+          (t.dead ? ' [已停用]' : '');
+      });
+    });
+    N('logs', (a) => {
+      let n = Number(pyToNum(a[0]));
+      if(!isFinite(n) || n <= 0) n = 50;
+      n = Math.min(200, n);
+      const L = iv.__taskLog || [];
+      return L.slice(Math.max(0, L.length - n));
+    });
+    N('clear_logs', () => { if(iv.__taskLog) iv.__taskLog.length = 0; return null; });
+    m.ns.set('__doc__', '端内常驻任务：svc.every(秒, 函数[, 名字]) / svc.after(秒, 函数) / '
+      + 'svc.cancel(id) / svc.cancel_all() / svc.list() / svc.logs(n) / svc.count()');
+    return m;
+  },
+
   time(iv){
     const m = new PyModule('time');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
     N('time', () => Date.now() / 1000);
     N('sleep', (a) => {
-      // 忙等待(worker 中可被 ■停止 终止)
-      const until = Date.now() + pyToNum(a[0]) * 1000;
+      // [v1.21.74] 主线程不可能真睡：任务上下文里直接让出本轮 tick；
+      // 普通执行只允许极短忙等，长睡眠改为报错并指路常驻任务（svc）。
+      const sec = Math.max(0, Number(pyToNum(a[0])) || 0);
+      if(sec <= 0.001) return null;
+      if(iv.__inTask) return null;   // 任务内 sleep = 结束本次 tick（下次定时再跑）
+      if(sec > 0.08) throw new PyErr('RuntimeError',
+        'time.sleep(' + sec + 's) 会把小程序主线程卡死 ' + sec + ' 秒（同步执行，连界面都会冻住）。\n' +
+        '要让逻辑「持续/周期性」跑起来，改用常驻任务：\n' +
+        '    import svc\n' +
+        '    def job(): ...\n' +
+        '    svc.every(5, job)     # 每 5 秒跑一次\n' +
+        '    svc.after(3, job)     # 3 秒后跑一次\n' +
+        '任务里 print 的内容用 svc.logs() 取回；svc.list() 看任务状态。');
+      const until = Date.now() + sec * 1000;
       while(Date.now() < until){}
       return null;
     });

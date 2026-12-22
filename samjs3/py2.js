@@ -521,7 +521,7 @@ class Interp {
   // [v1.21.74] 常驻任务单次执行（svc 任务表的驱动单元）。
   // 与 runTop 的区别：不解析源码、复用现有函数对象、预算收紧到 120 万步
   // （≈0.3s），因为 tick 每 500ms 一次，任务函数一旦死循环就会把主线程拖死。
-  callTask(fn){
+  callTask(fn, args){
     const sSteps = this.steps, sBudget = this.stepBudget;
     const sInTask = this.__inTask, sLine = this.curLine;
     const sTb = this.tb.slice(), sSrc = this.srcLines;
@@ -530,7 +530,8 @@ class Interp {
     this.__inTask = true;
     this.tb.length = 0;
     try {
-      callValue(fn, [], {}, 0);
+      // [v1.21.90] 支持传参：3D 场景的 tap(x,y) / swipe(dx,dy) 回调要坐标
+      callValue(fn, Array.isArray(args) ? args : [], {}, 0);
       return { ok: true };
     } catch(e){
       // [v1.21.74] 任务里发网络：requests 依赖宿主异步取数（NeedNetSig 挂起重放），

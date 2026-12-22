@@ -1667,7 +1667,7 @@ class Interp {
   // [v1.21.74] 常驻任务单次执行（svc 任务表的驱动单元）。
   // 与 runTop 的区别：不解析源码、复用现有函数对象、预算收紧到 120 万步
   // （≈0.3s），因为 tick 每 500ms 一次，任务函数一旦死循环就会把主线程拖死。
-  callTask(fn){
+  callTask(fn, args){
     const sSteps = this.steps, sBudget = this.stepBudget;
     const sInTask = this.__inTask, sLine = this.curLine;
     const sTb = this.tb.slice(), sSrc = this.srcLines;
@@ -1676,7 +1676,8 @@ class Interp {
     this.__inTask = true;
     this.tb.length = 0;
     try {
-      callValue(fn, [], {}, 0);
+      // [v1.21.90] 支持传参：3D 场景的 tap(x,y) / swipe(dx,dy) 回调要坐标
+      callValue(fn, Array.isArray(args) ? args : [], {}, 0);
       return { ok: true };
     } catch(e){
       // [v1.21.74] 任务里发网络：requests 依赖宿主异步取数（NeedNetSig 挂起重放），
@@ -6102,10 +6103,12 @@ globalThis.__pyModules = {
           line: ['points', 'color', 'closed', 'id'],
           points: ['points', 'color', 'size', 'id'],
           mesh: ['vertices', 'faces', 'color', 'pos', 'rot', 'scale', 'wireframe', 'opacity', 'id'],
-          camera: ['pos', 'target', 'fov'],
+          camera: ['pos', 'target', 'fov', 'follow', 'offset'],
           light: ['kind', 'color', 'intensity', 'pos'],
           fog: ['color', 'near', 'far'],
-          move: ['id', 'pos', 'rot', 'scale', 'color', 'opacity']
+          move: ['id', 'pos', 'rot', 'scale', 'color', 'opacity'],
+          instances: ['t', 'type', 'items', 'pos', 'rot', 'scale', 'color', 'opacity', 'size',
+            'r', 'radius', 'h', 'height', 'segments', 'tube', 'tubular', 'wireframe', 'id']
         };
         const TYPO = {
           look: 'target', lookat: 'target', look_at: 'target', targetPos: 'target', focus: 'target',
@@ -6169,7 +6172,8 @@ globalThis.__pyModules = {
           camVer: 0,
           lights: [],
           objects: [],
-          warnings: []
+          warnings: [],
+          ev: null
         };
         const setFog = (color, near, far) => {
           if(color === false || color === null){ scene.fog = null; return sObj; }
@@ -6256,6 +6260,18 @@ globalThis.__pyModules = {
           if(pos !== undefined) scene.camera.pos = vec(pos, scene.camera.pos);
           if(target !== undefined) scene.camera.target = vec(target, scene.camera.target);
           if(fov !== undefined) scene.camera.fov = Math.max(15, Math.min(120, num(fov, 45)));
+          scene.camVer = (scene.camVer || 0) + 1;
+          return sObj;
+        };
+        // [v1.21.90] 跟随机：camera(follow="car", offset=[0,4.6,8.6]) 之后由渲染器
+        // 每帧按 car 的世界坐标算相机，Python 不用再手算 pos/target。
+        const setFollow = (fid, offset) => {
+          if(fid === null || fid === undefined || fid === '' || fid === false){
+            scene.camera.follow = null; scene.camera.offset = null;
+          } else {
+            scene.camera.follow = txt(fid).slice(0, 64);
+            scene.camera.offset = vec(offset, [0, 4.6, 8.6]);
+          }
           scene.camVer = (scene.camVer || 0) + 1;
           return sObj;
         };
@@ -6504,15 +6520,136 @@ globalThis.__pyModules = {
         sObj.camera = new PyNative('camera', (aa, kw2) => {
           const o = kw2 || {};
           chk(o, AL.camera, 'camera');
-          return setCam(
+          const r3 = setCam(
             o.pos !== undefined ? o.pos : aa[0],
             o.target !== undefined ? o.target : aa[1],
             o.fov !== undefined ? o.fov : aa[2]
           );
+          if(o.follow !== undefined) setFollow(o.follow, o.offset);
+          return r3;
         });
+        // ── [v1.21.90] 场景交互事件：on_tap(fn) / on_swipe(fn) ──
+        // 3D 场景此前只能看不能摸，交互全靠窗口按钮。现在把页面触摸桥回 Python：
+        //   def tap(x, y)     x/y 是 0~1 归一化坐标（左上角原点）
+        //   def swipe(dx, dy) dx/dy 是 -1~1 的滑动方向
+        // 回调里可以改场景（move/set），下次刷新即可看到。
+        const bindEv = (kind, fn) => {
+          scene.ev = scene.ev || {};
+          const old = scene.ev[kind];
+          if(old && r2.cbs) delete r2.cbs[old];
+          if(fn === null || fn === undefined || fn === false){
+            scene.ev[kind] = null;
+            return sObj;
+          }
+          const eid = 's3d' + sid + '_' + kind;
+          r2.cbs[eid] = fn;
+          scene.ev[kind] = eid;
+          return sObj;
+        };
+        sObj.on_tap = new PyNative('on_tap', (aa) => bindEv('tap', aa[0]));
+        sObj.on_swipe = new PyNative('on_swipe', (aa) => bindEv('swipe', aa[0]));
+
+        // ── [v1.21.90] instances：同一几何体多份变换 ──
+        // 路灯/楼群/车道线这种重复物体，一次声明 N 份；渲染器按颜色分组后
+        // 合并成一个大 buffer，每组只发一次 drawElements。
+        sObj.instances = new PyNative('instances', (aa, kw2) => {
+          const o = kw2 || {};
+          chk(o, AL.instances, 'instances');
+          const MAX_INST = 600;
+          const t = (txt(o.t !== undefined ? o.t : (o.type !== undefined ? o.type : aa[0])) || 'box').toLowerCase();
+          const raw = asArr(o.items !== undefined ? o.items : aa[1]) || [];
+          const list = [];
+          for(let i = 0; i < raw.length && list.length < MAX_INST; i++){
+            const it = raw[i];
+            const io = (it && it.__pydict) ? dictToObj(it) : (asArr(it) ? { pos: it } : null);
+            if(!io) continue;
+            list.push({
+              pos: vec(io.pos, [0, 0, 0]),
+              rot: vec(io.rot, [0, 0, 0]),
+              scale: vec(io.scale, [1, 1, 1]),
+              color: col(io.color, o.color !== undefined ? o.color : '#4f8cff'),
+              opacity: Math.max(0, Math.min(1, num(io.opacity !== undefined ? io.opacity : o.opacity, 1)))
+            });
+          }
+          if(!list.length) throw new PyErr('ValueError', 'instances() 需要非空 items=[{pos:[x,y,z], ...}, ...]');
+          const base = {
+            t: t,
+            size: vec(o.size, [1, 1, 1]),
+            r: Math.max(0.01, num(o.r !== undefined ? o.r : o.radius, 0.5)),
+            h: Math.max(0.01, num(o.h !== undefined ? o.h : o.height, 1)),
+            r_top: o.r_top !== undefined ? Math.max(0, num(o.r_top, 0)) : undefined,
+            segments: Math.max(6, Math.min(32, Math.floor(num(o.segments, 16)))),
+            tube: Math.max(0.01, num(o.tube, 0.16)),
+            tubular: Math.max(8, Math.min(32, Math.floor(num(o.tubular, 20)))),
+            wireframe: !!o.wireframe
+          };
+          const sp = { t: 'inst', base: base, items: list, opacity: 1 };
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
+        });
+
+        // ── [v1.21.90] pick(nx, ny)：屏幕点选，返回命中的对象 id（没中就 ''）──
+        // 用相机参数 + 每个对象的包围球做射线求交（够点选车辆/棋子/格子），
+        // 不依赖渲染器回调，所以在 Python 里同步拿结果。
+        sObj.pick = new PyNative('pick', (aa) => {
+          const nx = Math.max(0, Math.min(1, num(aa[0], 0.5)));
+          const ny = Math.max(0, Math.min(1, num(aa[1], 0.5)));
+          const cam = scene.camera || {};
+          const eye = cam.pos || [5, 4, 6];
+          const tgt = cam.target || [0, 0, 0];
+          const fov = Math.max(15, Math.min(120, num(cam.fov, 45)));
+          const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+          const norm = (v) => { const L = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) || 1; return [v[0] / L, v[1] / L, v[2] / L]; };
+          const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+          const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+          const fwd = norm(sub(tgt, eye));
+          const right = norm(cross(fwd, [0, 1, 0]));
+          const up = cross(right, fwd);
+          const aspect = (scene.w && scene.h) ? (scene.w / scene.h) : 1;
+          const th = Math.tan(fov * Math.PI / 360);
+          const sx = (nx * 2 - 1) * th * aspect;
+          const sy = (1 - ny * 2) * th;
+          const dir = norm([
+            fwd[0] + right[0] * sx + up[0] * sy,
+            fwd[1] + right[1] * sx + up[1] * sy,
+            fwd[2] + right[2] * sx + up[2] * sy
+          ]);
+          let best = null, bestT = Infinity;
+          const objs = scene.objects || [];
+          for(let i = 0; i < objs.length; i++){
+            const ob = objs[i];
+            if(!ob || !ob.id) continue;
+            const c = ob.pos || [0, 0, 0];
+            const sc = ob.scale || [1, 1, 1];
+            let rad = 0.5;
+            if(ob.t === 'box'){ const sz = ob.size || [1, 1, 1]; rad = 0.5 * Math.max(sz[0] * sc[0], sz[1] * sc[1], sz[2] * sc[2]) * 1.73; }
+            else if(ob.t === 'sphere') rad = num(ob.r, 0.5) * Math.max(sc[0], sc[1], sc[2]);
+            else if(ob.t === 'cylinder' || ob.t === 'cone') rad = Math.max(num(ob.r, 0.5), num(ob.h, 1) * 0.5) * Math.max(sc[0], sc[1], sc[2]);
+            else if(ob.t === 'torus') rad = (num(ob.r, 0.6) + num(ob.tube, 0.16)) * Math.max(sc[0], sc[1], sc[2]);
+            else if(ob.t === 'plane'){ const sz2 = ob.size || [6, 6]; rad = 0.5 * Math.max(sz2[0] * sc[0], sz2[1] * sc[1]); }
+            else if(ob.t === 'mesh' || ob.t === 'line' || ob.t === 'points' || ob.t === 'inst') continue;
+            const oc = sub(eye, c);
+            const b = dot(oc, dir);
+            const cc = dot(oc, oc) - rad * rad;
+            const disc = b * b - cc;
+            if(disc < 0) continue;
+            const sq = Math.sqrt(disc);
+            const t0 = -b - sq;
+            const tHit = t0 >= 0 ? t0 : (-b + sq);
+            if(tHit < 0) continue;
+            if(tHit < bestT){ bestT = tHit; best = ob.id; }
+          }
+          return best === null ? '' : best;
+        });
+
         sObj.clear = new PyNative('clear', () => {
           scene.objects = [];
           scene.lights = [];
+          // 回调一起清掉，避免窗口关了还留着无人引用的函数
+          if(scene.ev && r2.cbs){
+            for(const ek in scene.ev) if(scene.ev[ek]) delete r2.cbs[scene.ev[ek]];
+          }
+          scene.ev = null;
           return sObj;
         });
         if(k.fog !== undefined){

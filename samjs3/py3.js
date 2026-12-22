@@ -2226,7 +2226,7 @@ globalThis.__pyModules = {
         const k = kw || {};
         const r2 = root();
         const sid = ++r2.seq;
-        const MAX_OBJ = 120, MAX_PTS = 2000, MAX_VERTS = 2000, MAX_FACES = 4000, MAX_LIGHTS = 8;
+        const MAX_OBJ = 300, MAX_PTS = 2000, MAX_VERTS = 2000, MAX_FACES = 4000, MAX_LIGHTS = 8;
         const asArr = (v) => (!v ? null : (v.__tup ? v.a : (Array.isArray(v) ? v : null)));
         const vec = (v, def) => {
           const arr = asArr(v);
@@ -2241,6 +2241,7 @@ globalThis.__pyModules = {
           const s = txt(v).trim();
           return s ? s.slice(0, 32) : def;
         };
+        const oidOf = (o) => (o && o.id !== undefined && o.id !== null && o.id !== '') ? txt(o.id).slice(0, 64) : '';
         const dKey = (kk) => (typeof kk === 'string' && kk.indexOf('s:') === 0) ? kk.slice(2) : txt(kk);
         const dVal = (kk, vv) => {
           const nm = dKey(kk);
@@ -2266,11 +2267,30 @@ globalThis.__pyModules = {
           orbit: k.orbit === undefined ? true : !!k.orbit,
           grid: k.grid === undefined ? true : !!k.grid,
           axes: !!k.axes,
+          fog: null,
           camera: { pos: [5, 4, 6], target: [0, 0, 0], fov: 45 },
+          camVer: 0,
           lights: [],
           objects: []
         };
+        const setFog = (color, near, far) => {
+          if(color === false || color === null){ scene.fog = null; return sObj; }
+          const n = Math.max(0.1, num(near, 20));
+          const f = Math.max(n + 1, num(far, 90));
+          scene.fog = { color: col(color === true ? scene.bg : color, scene.bg), near: n, far: f };
+          return sObj;
+        };
+        const findObjIdx = (idStr) => {
+          for(let i = 0; i < scene.objects.length; i++){
+            if(scene.objects[i].id === idStr) return i;
+          }
+          return -1;
+        };
         const pushObj = (spec) => {
+          if(spec.id){
+            const ei = findObjIdx(spec.id);
+            if(ei >= 0){ scene.objects[ei] = spec; return sObj; }
+          }
           if(scene.objects.length >= MAX_OBJ) return sObj;
           scene.objects.push(spec);
           return sObj;
@@ -2279,6 +2299,7 @@ globalThis.__pyModules = {
           if(pos !== undefined) scene.camera.pos = vec(pos, scene.camera.pos);
           if(target !== undefined) scene.camera.target = vec(target, scene.camera.target);
           if(fov !== undefined) scene.camera.fov = Math.max(15, Math.min(120, num(fov, 45)));
+          scene.camVer = (scene.camVer || 0) + 1;
           return sObj;
         };
         const addLight = (kind, color, intensity, pos) => {
@@ -2304,7 +2325,7 @@ globalThis.__pyModules = {
         const sObj = { __pyobj__: true, __guiscene3d__: sid, id: sid };
         sObj.box = new PyNative('box', (aa, kw2) => {
           const o = kw2 || {};
-          return pushObj({
+          const sp = {
             t: 'box',
             pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
             size: vec(o.size !== undefined ? o.size : aa[1], [1, 1, 1]),
@@ -2312,11 +2333,14 @@ globalThis.__pyModules = {
             rot: vec(o.rot !== undefined ? o.rot : aa[3], [0, 0, 0]),
             wireframe: !!(o.wireframe !== undefined ? o.wireframe : false),
             opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
-          });
+          };
+          if(o.scale !== undefined) sp.scale = vec(o.scale, [1, 1, 1]);
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
         });
         sObj.sphere = new PyNative('sphere', (aa, kw2) => {
           const o = kw2 || {};
-          return pushObj({
+          const sp = {
             t: 'sphere',
             pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
             r: Math.max(0.01, num(o.r !== undefined ? o.r : (o.radius !== undefined ? o.radius : aa[1]), 0.5)),
@@ -2324,13 +2348,17 @@ globalThis.__pyModules = {
             segments: Math.max(6, Math.min(64, Math.floor(num(o.segments, 24)))),
             wireframe: !!o.wireframe,
             opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
-          });
+          };
+          if(o.scale !== undefined) sp.scale = vec(o.scale, [1, 1, 1]);
+          if(o.rot !== undefined) sp.rot = vec(o.rot, [0, 0, 0]);
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
         });
         sObj.cylinder = new PyNative('cylinder', (aa, kw2) => {
           const o = kw2 || {};
           const rb = Math.max(0.01, num(o.r !== undefined ? o.r : (o.radius !== undefined ? o.radius : aa[1]), 0.5));
           const rt = o.r_top !== undefined ? Math.max(0, num(o.r_top, rb)) : rb;
-          return pushObj({
+          const sp = {
             t: 'cylinder',
             pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
             r: rb,
@@ -2341,11 +2369,14 @@ globalThis.__pyModules = {
             rot: vec(o.rot, [0, 0, 0]),
             wireframe: !!o.wireframe,
             opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
-          });
+          };
+          if(o.scale !== undefined) sp.scale = vec(o.scale, [1, 1, 1]);
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
         });
         sObj.cone = new PyNative('cone', (aa, kw2) => {
           const o = kw2 || {};
-          return pushObj({
+          const sp = {
             t: 'cone',
             pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
             r: Math.max(0.01, num(o.r !== undefined ? o.r : (o.radius !== undefined ? o.radius : aa[1]), 0.5)),
@@ -2355,11 +2386,32 @@ globalThis.__pyModules = {
             rot: vec(o.rot, [0, 0, 0]),
             wireframe: !!o.wireframe,
             opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
-          });
+          };
+          if(o.scale !== undefined) sp.scale = vec(o.scale, [1, 1, 1]);
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
+        });
+        sObj.torus = new PyNative('torus', (aa, kw2) => {
+          const o = kw2 || {};
+          const sp = {
+            t: 'torus',
+            pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
+            r: Math.max(0.02, num(o.r !== undefined ? o.r : (o.radius !== undefined ? o.radius : aa[1]), 0.6)),
+            tube: Math.max(0.01, num(o.tube !== undefined ? o.tube : aa[2], 0.16)),
+            color: col(o.color !== undefined ? o.color : aa[3], '#f59e0b'),
+            segments: Math.max(6, Math.min(32, Math.floor(num(o.segments, 14)))),
+            tubular: Math.max(8, Math.min(48, Math.floor(num(o.tubular, 24)))),
+            rot: vec(o.rot, [0, 0, 0]),
+            wireframe: !!o.wireframe,
+            opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
+          };
+          if(o.scale !== undefined) sp.scale = vec(o.scale, [1, 1, 1]);
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
         });
         sObj.plane = new PyNative('plane', (aa, kw2) => {
           const o = kw2 || {};
-          return pushObj({
+          const sp = {
             t: 'plane',
             pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
             size: vec(o.size !== undefined ? o.size : aa[1], [6, 6]),
@@ -2367,29 +2419,36 @@ globalThis.__pyModules = {
             rot: vec(o.rot !== undefined ? o.rot : aa[3], [-Math.PI / 2, 0, 0]),
             wireframe: !!o.wireframe,
             opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
-          });
+          };
+          if(o.scale !== undefined) sp.scale = vec(o.scale, [1, 1, 1]);
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
         });
         sObj.line = new PyNative('line', (aa, kw2) => {
           const o = kw2 || {};
           const pts = ptsOf(o.points !== undefined ? o.points : aa[0], MAX_PTS);
           if(pts.length < 2) throw new PyErr('ValueError', 'line() 至少需要 2 个点 [[x,y,z], ...]');
-          return pushObj({
+          const sp = {
             t: 'line',
             points: pts,
             color: col(o.color !== undefined ? o.color : aa[1], '#ffd166'),
             closed: !!o.closed
-          });
+          };
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
         });
         sObj.points = new PyNative('points', (aa, kw2) => {
           const o = kw2 || {};
           const pts = ptsOf(o.points !== undefined ? o.points : aa[0], MAX_PTS);
           if(!pts.length) throw new PyErr('ValueError', 'points() 点集为空');
-          return pushObj({
+          const sp = {
             t: 'points',
             points: pts,
             color: col(o.color !== undefined ? o.color : aa[1], '#7bdff2'),
             size: Math.max(0.01, Math.min(5, num(o.size !== undefined ? o.size : aa[2], 0.12)))
-          });
+          };
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
         });
         sObj.mesh = new PyNative('mesh', (aa, kw2) => {
           const o = kw2 || {};
@@ -2405,7 +2464,7 @@ globalThis.__pyModules = {
             }
           }
           if(!verts.length || !faces.length) throw new PyErr('ValueError', 'mesh() 需要非空的 vertices 和 faces');
-          return pushObj({
+          const sp = {
             t: 'mesh',
             vertices: verts,
             faces: faces,
@@ -2414,7 +2473,40 @@ globalThis.__pyModules = {
             color: col(o.color !== undefined ? o.color : aa[2], '#a8dadc'),
             wireframe: !!o.wireframe,
             opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
-          });
+          };
+          if(o.scale !== undefined) sp.scale = vec(o.scale, [1, 1, 1]);
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
+        });
+        sObj.move = new PyNative('move', (aa, kw2) => {
+          const o = kw2 || {};
+          const idStr = txt(o.id !== undefined ? o.id : aa[0]).slice(0, 64);
+          if(!idStr) return sObj;
+          const idx = findObjIdx(idStr);
+          if(idx < 0) return sObj;
+          const target = scene.objects[idx];
+          const p = o.pos !== undefined ? o.pos : aa[1];
+          const r = o.rot !== undefined ? o.rot : aa[2];
+          if(p !== undefined) target.pos = vec(p, target.pos || [0, 0, 0]);
+          if(r !== undefined) target.rot = vec(r, target.rot || [0, 0, 0]);
+          if(o.scale !== undefined) target.scale = vec(o.scale, target.scale || [1, 1, 1]);
+          if(o.color !== undefined) target.color = col(o.color, target.color || '#4f8cff');
+          if(o.opacity !== undefined) target.opacity = Math.max(0, Math.min(1, num(o.opacity, 1)));
+          return sObj;
+        });
+        sObj.remove = new PyNative('remove', (aa) => {
+          const idStr = txt(aa[0]).slice(0, 64);
+          const idx = findObjIdx(idStr);
+          if(idx >= 0) scene.objects.splice(idx, 1);
+          return sObj;
+        });
+        sObj.fog = new PyNative('fog', (aa, kw2) => {
+          const o = kw2 || {};
+          return setFog(
+            o.color !== undefined ? o.color : aa[0],
+            o.near !== undefined ? o.near : aa[1],
+            o.far !== undefined ? o.far : aa[2]
+          );
         });
         sObj.light = new PyNative('light', (aa, kw2) => {
           const o = kw2 || {};
@@ -2438,6 +2530,14 @@ globalThis.__pyModules = {
           scene.lights = [];
           return sObj;
         });
+        if(k.fog !== undefined){
+          if(k.fog && k.fog.__pydict){
+            const fo = dictToObj(k.fog);
+            setFog(fo.color, fo.near, fo.far);
+          } else {
+            setFog(k.fog, 20, 90);
+          }
+        }
         if(k.camera && k.camera.__pydict){
           const co = dictToObj(k.camera);
           setCam(co.pos, co.target, co.fov);
@@ -2453,6 +2553,7 @@ globalThis.__pyModules = {
             else if(t === 'sphere') sObj.sphere.fn([], o);
             else if(t === 'cylinder') sObj.cylinder.fn([], o);
             else if(t === 'cone') sObj.cone.fn([], o);
+            else if(t === 'torus') sObj.torus.fn([], o);
             else if(t === 'plane') sObj.plane.fn([], o);
             else if(t === 'line') sObj.line.fn([], o);
             else if(t === 'points') sObj.points.fn([], o);
@@ -2499,8 +2600,9 @@ globalThis.__pyModules = {
       + '[[x,y],...] / [y,...] / {"系列名": [[x,y],...]} / {"name":..,"points":[...]} / '
       + '[[[x,y],...],[[x,y],...]] / {"涨":3,"跌":1}（饼图的类别:数值）；'
       + 'x 可以是字符串标签（柱图/饼图会原样显示）；'
-      + 's = w.scene3d(h=240, bg="#11151d", grid=True, axes=False) → '
-      + 's.box/sphere/cylinder/cone/plane/line/points/mesh/light/camera/clear（内置 WebGL 3D 零依赖渲染）；'
+      + 's = w.scene3d(h=240, bg="#11151d", grid=True, axes=False, fog=None) → '
+      + 's.box/sphere/cylinder/cone/torus/plane/line/points/mesh/move/remove/fog/light/camera/clear'
+      + '（支持 id= 与 scale=，配合 svc.every(0.05, tick) 做实时 3D 动画/游戏）；'
       + 'gui.snapshot(win_id=None) 取 JSON');
     return m;
   },

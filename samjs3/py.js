@@ -8885,6 +8885,11 @@ globalThis.__pyModules = {
           out.set(eocd, p);
         }
         iv.write(path, bytesToStr(out));
+        // [v1.21.79] 二进制标记：落盘到文件库时不能按 UTF-8 编码（0x80-0xFF
+        // 字节会被膨胀/替换，zip 直接报废）。pysandbox 见到这个标记就按
+        // latin1 直映生成 base64。
+        if(!iv.__binPaths) iv.__binPaths = {};
+        iv.__binPaths[path] = 1;
       }
     }
     N('ZipFile', (a, kw) => {

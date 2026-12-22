@@ -7417,7 +7417,7 @@ globalThis.__pyModules = {
         // 表现为"相机怎么设都不动"——查两轮才发现，宁可报错不要静默）。
         const AL = {
           scene: ['h', 'height', 'w', 'width', 'bg', 'orbit', 'grid', 'axes', 'fog', 'camera', 'objects', 'lights'],
-          box: ['pos', 'size', 'color', 'rot', 'wireframe', 'opacity', 'scale', 'id'],
+          box: ['pos', 'size', 'color', 'rot', 'wireframe', 'opacity', 'scale', 'id', 'texture'],
           sphere: ['pos', 'r', 'radius', 'color', 'segments', 'wireframe', 'opacity', 'scale', 'rot', 'id'],
           cylinder: ['pos', 'r', 'radius', 'r_top', 'h', 'height', 'color', 'segments', 'wireframe', 'opacity', 'scale', 'rot', 'id'],
           cone: ['pos', 'r', 'radius', 'h', 'height', 'color', 'segments', 'wireframe', 'opacity', 'scale', 'rot', 'id'],
@@ -7605,10 +7605,18 @@ globalThis.__pyModules = {
         const addLight = (kind, color, intensity, pos) => {
           if(scene.lights.length >= MAX_LIGHTS) return sObj;
           const kd = (txt(kind) || 'directional').toLowerCase();
-          // [v1.21.89] 渲染器目前只认 key/fill 两盏方向光：point/spot 会被
-          // 当成方向光用（位置被忽略），静默照做会让人以为点光源生效了。
-          if(kd !== 'directional' && kd !== 'ambient'){
-            warn('light(kind="' + kd + '") 暫未实现，已按 directional 处理（只有 ambient/directional 生效）');
+          // [v1.21.91] point / spot 已真实现：pos 是灯的位置，逐像素漫反射 + 距离衰减。
+          // 渲染器为省性能只吃**第一盏**位置光，其余忽略并提示，不静默。
+          if(kd === 'spot'){
+            warn('light(kind="spot") 目前按点光源渲染（有位置与衰减，没有方向锥）');
+          }
+          if(kd === 'point' || kd === 'spot'){
+            const pc = scene.lights.filter((x) => x.kind === 'point' || x.kind === 'spot').length;
+            if(pc >= 1) warn('已有 1 盏位置光，再多的 point/spot 会被忽略（手机性能考虑）');
+          }
+          if(kd !== 'directional' && kd !== 'ambient' && kd !== 'point' && kd !== 'spot'){
+            throw new PyErr('ValueError',
+              'light(kind="' + kd + '") 不认识，可用: ambient / directional / point / spot');
           }
           scene.lights.push({
             kind: kd,
@@ -7642,6 +7650,13 @@ globalThis.__pyModules = {
             opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
           };
           if(o.scale !== undefined) sp.scale = vec(o.scale, [1, 1, 1]);
+          // [v1.21.92] box 也支持贴图（渲染器拆 6 个面，只认绕 Y 轴朝向）
+          if(o.texture !== undefined && o.texture !== null && o.texture !== ''){
+            const tx = txt(o.texture);
+            if(!/^(https?:|data:image\/|wxfile:)/i.test(tx)) throw new PyErr('ValueError',
+              'texture 需要图片 URL（https://… 或 data:image/…;base64,…），收到: ' + tx.slice(0, 40));
+            sp.texture = tx.slice(0, 200000);
+          }
           const oid = oidOf(o); if(oid) sp.id = oid;
           return pushObj(sp);
         });

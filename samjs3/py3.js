@@ -28,34 +28,38 @@ const ndNum = __nd.ndNum, ndLooksInt = __nd.ndLooksInt, ndAxisSel = __nd.ndAxisS
 const lexPy = globalThis.__pyLex, parsePy = globalThis.__pyParseRaw, LexErr = globalThis.__pyLexErr;
 /* [v1.21.55] fmtTime 提升到模块级：datetime 与 time 两个工厂都要用 */
 function pad2(n){ return String(n).padStart(2, '0'); }
-    function fmtTime(fmt, d){
-  let out = '';
-  for(let i = 0; i < fmt.length; i++){
-    if(fmt[i] === '%'){
-      const c = fmt[++i];
-      switch(c){
-        case 'Y': out += d.getFullYear(); break;
-        case 'y': out += pad2(d.getFullYear() % 100); break;
-        case 'm': out += pad2(d.getMonth() + 1); break;
-        case 'd': out += pad2(d.getDate()); break;
-        case 'H': out += pad2(d.getHours()); break;
-        case 'M': out += pad2(d.getMinutes()); break;
-        case 'S': out += pad2(d.getSeconds()); break;
-        case 'A': out += ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][(d.getDay() + 6) % 7]; break;
-        case 'a': out += ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][(d.getDay() + 6) % 7]; break;
-        case 'B': out += ['January','February','March','April','May','June','July','August','September','October','November','December'][d.getMonth()]; break;
-        case 'b': out += ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()]; break;
-        case '%': out += '%'; break;
-        case 'F': out += pad2(d.getFullYear()) + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); break;
-        case 'T': out += pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()); break;
-        default: out += '%' + c;
+    // [v1.21.70] 第三参 utc：gmtime 的 struct_time 必须按 UTC 字段格式化，
+    // 否则 UTC+8（马来西亚旧时区 +7:30）下 strftime('%Y-%m-%d %H:%M', gmtime(0))
+    // 会输出 1970-01-01 07:30 而不是 00:00，跨日边界直接算错日期。
+    function fmtTime(fmt, d, utc){
+      const g = (name) => (utc ? d['getUTC' + name]() : d['get' + name]());
+      let out = '';
+      for(let i = 0; i < fmt.length; i++){
+        if(fmt[i] === '%'){
+          const c = fmt[++i];
+          switch(c){
+            case 'Y': out += g('FullYear'); break;
+            case 'y': out += pad2(g('FullYear') % 100); break;
+            case 'm': out += pad2(g('Month') + 1); break;
+            case 'd': out += pad2(g('Date')); break;
+            case 'H': out += pad2(g('Hours')); break;
+            case 'M': out += pad2(g('Minutes')); break;
+            case 'S': out += pad2(g('Seconds')); break;
+            case 'A': out += ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][(g('Day') + 6) % 7]; break;
+            case 'a': out += ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][(g('Day') + 6) % 7]; break;
+            case 'B': out += ['January','February','March','April','May','June','July','August','September','October','November','December'][g('Month')]; break;
+            case 'b': out += ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][g('Month')]; break;
+            case '%': out += '%'; break;
+            case 'F': out += pad2(g('FullYear')) + '-' + pad2(g('Month') + 1) + '-' + pad2(g('Date')); break;
+            case 'T': out += pad2(g('Hours')) + ':' + pad2(g('Minutes')) + ':' + pad2(g('Seconds')); break;
+            default: out += '%' + c;
+          }
+          continue;
+        }
+        out += fmt[i];
       }
-      continue;
+      return out;
     }
-    out += fmt[i];
-  }
-  return out;
-}
 
 
 /* ---------------- 手写哈希算法 ---------------- */
@@ -1785,20 +1789,53 @@ globalThis.__pyModules = {
     });
     // [v1.21.55] strftime 支持第二参（struct_time / 9 元组），此前只会格式化当前时刻
     const tupToDate = (t) => {
+      // [v1.21.70] 支持 struct_time 对象（time.gmtime 的结果）——此前只认
+      // tuple/数组，strftime('%Y-%m-%d', gmtime(0)) 会拿当前时刻去格式化
+      if(t && t.__struct_time){
+        const a2 = [t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec];
+        if(t.__utc) return new Date(Date.UTC(a2[0], a2[1] - 1, a2[2], a2[3], a2[4], a2[5]));
+        return new Date(a2[0], a2[1] - 1, a2[2], a2[3], a2[4], a2[5]);
+      }
       const arr = (t && t.__tup) ? t.a : (Array.isArray(t) ? t : null);
       if(!arr || arr.length < 6) return new Date();
       return new Date(pyToNum(arr[0]), pyToNum(arr[1]) - 1, pyToNum(arr[2]),
                       pyToNum(arr[3]), pyToNum(arr[4]), Math.floor(pyToNum(arr[5])));
     };
-    const structOf = (d) => {
-      const o = {__pyobj__: true, tm_year: d.getFullYear(), tm_mon: d.getMonth() + 1, tm_mday: d.getDate(),
-                 tm_hour: d.getHours(), tm_min: d.getMinutes(), tm_sec: d.getSeconds(),
-                 tm_wday: (d.getDay() + 6) % 7, tm_yday: dayOfYear(d), tm_isdst: 0};
-      return new Tup([o.tm_year, o.tm_mon, o.tm_mday, o.tm_hour, o.tm_min, o.tm_sec, o.tm_wday, o.tm_yday, 0]);
+    // [v1.21.70] struct_time 必须是带属性的对象（此前返回裸 tuple →
+    // g.tm_year 报 AttributeError），且 gmtime 必须真走 UTC（此前用
+    // getFullYear 等本地方法，UTC+8 下跨日会算错日期）
+    const structOf = (d, utc) => {
+      const Y = utc ? d.getUTCFullYear() : d.getFullYear();
+      const Mo = (utc ? d.getUTCMonth() : d.getMonth()) + 1;
+      const Da = utc ? d.getUTCDate() : d.getDate();
+      const H = utc ? d.getUTCHours() : d.getHours();
+      const Mi = utc ? d.getUTCMinutes() : d.getMinutes();
+      const Se = utc ? d.getUTCSeconds() : d.getSeconds();
+      const Wd = ((utc ? d.getUTCDay() : d.getDay()) + 6) % 7;
+      const o = {
+        __pyobj__: true, __struct_time: true, __utc: !!utc,
+        tm_year: Y, tm_mon: Mo, tm_mday: Da, tm_hour: H, tm_min: Mi, tm_sec: Se,
+        tm_wday: Wd, tm_yday: dayOfYear(d, !!utc), tm_isdst: 0,
+        tm_zone: utc ? 'UTC' : '', tm_gmtoff: 0,
+      };
+      // 同时支持下标（g[1] 取月）与解包（y, mo, d, ... = gmtime()）
+      o.__len__ = new PyNative('__len__', () => 9);
+      o.__getitem__ = new PyNative('__getitem__', (a) => {
+        const k = pyToNum(a[0]);
+        const arr = [Y, Mo, Da, H, Mi, Se, Wd, o.tm_yday, 0];
+        if(k < 0) return arr[arr.length + k];
+        if(k >= arr.length) throw new PyErr('IndexError', 'tuple index out of range');
+        return arr[k];
+      });
+      return o;
     };
-    N('strftime', (a) => fmtTime(pyStr(a[0]), a.length > 1 ? tupToDate(a[1]) : new Date()));
-    N('gmtime', (a) => structOf(new Date((a.length ? pyToNum(a[0]) : Date.now() / 1000) * 1000)));
-    N('localtime', (a) => structOf(a.length ? new Date(pyToNum(a[0]) * 1000) : new Date()));
+    N('strftime', (a) => {
+      const arg = a.length > 1 ? a[1] : null;
+      const utc = !!(arg && arg.__struct_time && arg.__utc);
+      return fmtTime(pyStr(a[0]), a.length > 1 ? tupToDate(arg) : new Date(), utc);
+    });
+    N('gmtime', (a) => structOf(new Date((a.length ? pyToNum(a[0]) : Date.now() / 1000) * 1000), true));
+    N('localtime', (a) => structOf(a.length ? new Date(pyToNum(a[0]) * 1000) : new Date(), false));
     N('monotonic', () => Date.now() / 1000);
     N('perf_counter', () => Date.now() / 1000);
     N('time_ns', () => Date.now() * 1e6);
@@ -2079,24 +2116,54 @@ globalThis.__pyModules = {
       if(flags & 16) fl += 's';
       return new RegExp(p, fl + 'g');
     }
+    // [v1.21.70] Match 对象必须登记 __pyobj__ 且方法用 PyNative 包装，
+    // 此前是裸 JS 对象（无 __pyobj__）→ m.group 报
+    // AttributeError: 'object' object has no attribute 'group'
     function mkMatch(jsm){
       if(!jsm) return null;
-      return {
-        __pyinst: false, __rematch: jsm,
-        group(...gs){
-          if(!gs.length) return jsm[0];
-          const g = gs[0];
-          if(typeof g === 'number') return jsm[g] === undefined ? null : jsm[g];
-          const idx = jsm.indexOf(g);
-          return jsm.groups && jsm.groups[g] !== undefined ? jsm.groups[g] : null;
-        },
-        groups(){ return new Tup(jsm.slice(1).map(x => x === undefined ? null : x)); },
-        groupdict(){ const d = new PyDict(); if(jsm.groups) for(const k of Object.keys(jsm.groups)) d.m.set(hashKey(k), [k, jsm.groups[k]]); return d; },
-        start(n){ return jsm.index; },
-        end(n){ return jsm.index + jsm[0].length; },
-        span(){ return new Tup([jsm.index, jsm.index + jsm[0].length]); },
-        __str(){ return jsm[0]; },
-      };
+      const o = { __pyobj__: true, __rematch: jsm, __rematchStr: jsm[0] };
+      o.group = new PyNative('group', (a) => {
+        if(!a.length) return jsm[0];
+        const out = [];
+        for(const g of a){
+          if(typeof g === 'number'){
+            out.push(jsm[g] === undefined ? null : jsm[g]);
+          } else {
+            const nm = pyStr(g);
+            out.push(jsm.groups && jsm.groups[nm] !== undefined ? jsm.groups[nm] : null);
+          }
+        }
+        return out.length === 1 ? out[0] : new Tup(out);
+      });
+      o.groups = new PyNative('groups', (a) => {
+        const def = (a && a.length) ? a[0] : null;
+        return new Tup(jsm.slice(1).map(x => x === undefined ? def : x));
+      });
+      o.groupdict = new PyNative('groupdict', () => {
+        const d = new PyDict();
+        if(jsm.groups) for(const k of Object.keys(jsm.groups)) d.m.set(hashKey(k), [k, jsm.groups[k] === undefined ? null : jsm.groups[k]]);
+        return d;
+      });
+      o.start = new PyNative('start', (a) => {
+        const n = (a && a.length) ? pyToNum(a[0]) : 0;
+        if(!n) return jsm.index;
+        const seg = jsm[n];
+        if(seg === undefined) return -1;
+        return jsm[0].indexOf(seg) + (jsm.index || 0);
+      });
+      o.end = new PyNative('end', (a) => {
+        const n = (a && a.length) ? pyToNum(a[0]) : 0;
+        if(!n) return jsm.index + jsm[0].length;
+        const st = callValue(o.start, [n], {}, 0);
+        return st < 0 ? -1 : st + String(jsm[n]).length;
+      });
+      o.span = new PyNative('span', (a) => {
+        const n = (a && a.length) ? pyToNum(a[0]) : 0;
+        return new Tup([callValue(o.start, [n], {}, 0), callValue(o.end, [n], {}, 0)]);
+      });
+      o.__str__ = new PyNative('__str__', () => jsm[0]);
+      o.__getitem__ = new PyNative('__getitem__', (a) => callValue(o.group, [a[0]], {}, 0));
+      return o;
     }
     function compile2(pat, flags){
       const rg = convert(pat, flags || 0);
@@ -2474,6 +2541,8 @@ globalThis.__pyModules = {
       if(ax !== null && typeof ax !== 'number') throw new PyErr('TypeError', 'axis 必须是 int');
       return ax;
     };
+    // [v1.21.70] 桥给 mkNd 的方法版归约（a.sum(axis=1) 等）
+    globalThis.__ndAxisOf = axisOf;
     const reduceAlong = (nd, axis, fn, skipNaN, dtype) => {
       const sh = nd.shape.slice();
       if(!sh.length) return nd.data[0];
@@ -2506,6 +2575,7 @@ globalThis.__pyModules = {
       if(!outShape.length) return out[0];
       return mkNd(outShape, out, dtype || (nd.dtype === 'bool' ? 'int64' : nd.dtype));
     };
+    globalThis.__ndReduceAlong = reduceAlong;   // [v1.21.70] 供 mkNd 方法版归约使用
     const slicesAlong = (nd, ax) => {
       // 沿轴收集每一条 lane 的值，供 std/var/median 两遍算法用
       const sh = nd.shape.slice();
@@ -3387,6 +3457,10 @@ globalThis.__pyModules = {
       if(Number.isNaN(p)) throw new PyErr('ValueError', '无法解析日期: ' + t);
       return p;
     };
+    // [v1.21.70] 统一取毫秒：timedelta64 / datetime64 / 数字(天)。
+    // 此前 dt + td 走 ndNum(td 对象) → NaN → mkDt(NaN) → toISOString 抛
+    // "Invalid time value"，整批代码被引擎内部错误吞掉。
+    const dtdMs = (v) => (v && v.__td64) ? v.ms : ((v && v.__dt64) ? v.ms : Math.round(ndNum(v) * 86400000));
     const mkDt = (ms) => {
       const o = {__pyobj__: true, __dt64: true, ms};
       o.__repr__ = new PyNative('__repr__', () => 'numpy.datetime64(\'' + new Date(ms).toISOString().slice(0, 10) + '\')');
@@ -3394,9 +3468,10 @@ globalThis.__pyModules = {
       o.__sub__ = new PyNative('__sub__', (a) => {
         const y = a[0];
         if(y && y.__dt64) return mkTd(ms - y.ms);
-        return mkDt(ms - Math.round(ndNum(y) * 86400000));
+        return mkDt(ms - dtdMs(y));
       });
-      o.__add__ = new PyNative('__add__', (a) => mkDt(ms + Math.round(ndNum(a[0]) * 86400000)));
+      o.__add__ = new PyNative('__add__', (a) => mkDt(ms + dtdMs(a[0])));
+      o.__radd__ = new PyNative('__radd__', (a) => mkDt(ms + dtdMs(a[0])));
       o.__lt__ = new PyNative('__lt__', (a) => ms < a[0].ms);
       o.__le__ = new PyNative('__le__', (a) => ms <= a[0].ms);
       o.__gt__ = new PyNative('__gt__', (a) => ms > a[0].ms);
@@ -3410,8 +3485,15 @@ globalThis.__pyModules = {
       o.days = Math.trunc(days);
       o.__repr__ = new PyNative('__repr__', () => 'numpy.timedelta64(' + Math.trunc(days) + ',\'D\')');
       o.astype = new PyNative('astype', () => Math.trunc(days));
-      o.__sub__ = new PyNative('__sub__', (a) => mkTd(ms - (a[0] && a[0].__td64 ? a[0].ms : Math.round(ndNum(a[0]) * 86400000))));
-      o.__add__ = new PyNative('__add__', (a) => mkTd(ms + Math.round(ndNum(a[0]) * 86400000)));
+      o.__sub__ = new PyNative('__sub__', (a) => mkTd(ms - dtdMs(a[0])));
+      // td + dt = dt（CPython 语义），此前一律返回 timedelta
+      o.__add__ = new PyNative('__add__', (a) => (a[0] && a[0].__dt64) ? mkDt(ms + a[0].ms) : mkTd(ms + dtdMs(a[0])));
+      o.__radd__ = new PyNative('__radd__', (a) => (a[0] && a[0].__dt64) ? mkDt(ms + a[0].ms) : mkTd(ms + dtdMs(a[0])));
+      o.__mul__ = new PyNative('__mul__', (a) => mkTd(ms * ndNum(a[0])));
+      o.__rmul__ = new PyNative('__mul__', (a) => mkTd(ms * ndNum(a[0])));
+      o.__truediv__ = new PyNative('__truediv__', (a) => mkTd(ms / ndNum(a[0])));
+      o.__neg__ = new PyNative('__neg__', () => mkTd(-ms));
+      o.total_seconds = new PyNative('total_seconds', () => ms / 1000);
       o.__eq__ = new PyNative('__eq__', (a) => ms === (a[0] && a[0].ms));
       o.__lt__ = new PyNative('__lt__', (a) => ms < (a[0] && a[0].ms));
       return o;
@@ -5957,8 +6039,11 @@ globalThis.__pyModules = {
 };
 
 /* dayOfYear 辅助 */
-function dayOfYear(d){
-  const start = new Date(d.getFullYear(), 0, 0);
+function dayOfYear(d, utc){
+  // [v1.21.70] utc=true 时按 UTC 年首计算（gmtime 的 tm_yday）
+  const start = utc ? Date.UTC(d.getUTCFullYear(), 0, 1) : new Date(d.getFullYear(), 0, 0);
+  const base = utc ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : d.getTime();
+  if(utc) return Math.round((base - start) / 86400000) + 1;
   return Math.floor((d - start) / 86400000);
 }
 

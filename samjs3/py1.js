@@ -694,7 +694,9 @@ function parsePy(toks){
     const params = [];
     // lambda 参数(无括号): name, name=def, *args
     let seenStar = false;
-    while(at('NAME') || at('*')){
+    // [v1.21.70] lambda 支持 **kwargs（此前 `lambda x, **kw: ...` 直接 SyntaxError）
+    while(at('NAME') || at('*') || at('**')){
+      if(at('**')){ next(); const n = expect('NAME').v; params.push({name: n, def: null, dstar: true}); break; }
       if(at('*')){ next(); const n = expect('NAME').v; seenStar = true; params.push({name: n, def: null, star: true}); }
       else {
         const n = next().v;

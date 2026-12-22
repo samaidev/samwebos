@@ -1480,6 +1480,10 @@ class Interp {
   }
 
   binop(op, a, b, line){
+    // [v1.21.70] bool 参与算术按 1/0（ok += (r.status_code == 200)、True + 1
+    // 这类 Python 惯用式，此前一律 TypeError: 'int' and 'bool'）
+    if(typeof a === 'boolean') a = a ? 1 : 0;
+    if(typeof b === 'boolean') b = b ? 1 : 0;
     // 自定义实例的运算符
     if(a && a.__pyinst){
       const names = {'+': '__add__', '-': '__sub__', '*': '__mul__', '/': '__truediv__', '//': '__floordiv__', '%': '__mod__', '**': '__pow__', '&': '__and__', '|': '__or__', '^': '__xor__', '<<': '__lshift__', '>>': '__rshift__'};
@@ -1895,11 +1899,41 @@ function mkNd(shape, data, dtype){
     if(ndSizeOf(sh) !== nd.size) throw new PyErr('ValueError', 'cannot reshape array of size ' + nd.size + ' into shape ' + JSON.stringify(sh));
     return mkNd(sh, nd.data.slice(), nd.dtype);
   });
-  nd.mean = new PyNative('mean', () => (nd.size ? nd.data.reduce((x, y) => x + y, 0) / nd.size : NaN));
+  // [v1.21.70] 方法版也认 axis（此前 a.sum(axis=1) 恒返回标量，与 np.sum 不一致）。
+  // reduceAlong/axisOf 定义在 numpy 模块闭包里，运行时经 globalThis 桥接。
+  const ndAxisArgs = (a, kw) => {
+    const R = globalThis.__ndReduceAlong, AX = globalThis.__ndAxisOf;
+    if(!R || !AX) return null;
+    if(!((a && a.length) || (kw && kw.axis !== undefined))) return null;
+    return {R, ax: AX(a || [], kw || {})};
+  };
+  nd.mean = new PyNative('mean', (a, kw) => {
+    const g = ndAxisArgs(a, kw);
+    if(g){
+      const s2 = g.R(nd, g.ax, (x, y) => x + y, false, 'float64');
+      let ax = g.ax; if(ax !== null && ax < 0) ax += nd.shape.length;
+      const cnt = ax === null ? nd.data.length : (nd.shape[ax] || 1);
+      if(s2 && s2.__ndarray){ s2.data = s2.data.map(v => v / cnt); return s2; }
+      return s2 / cnt;
+    }
+    return (nd.size ? nd.data.reduce((x, y) => x + y, 0) / nd.size : NaN);
+  });
   nd.std = new PyNative('std', (a) => ndStd(nd, a.length ? ndNum(a[0]) : 0));
-  nd.sum = new PyNative('sum', () => nd.data.reduce((x, y) => x + y, 0));
-  nd.min = new PyNative('min', () => nd.data.reduce((x, y) => (x < y ? x : y)));
-  nd.max = new PyNative('max', () => nd.data.reduce((x, y) => (x > y ? x : y)));
+  nd.sum = new PyNative('sum', (a, kw) => {
+    const g = ndAxisArgs(a, kw);
+    if(g) return g.R(nd, g.ax, (x, y) => x + y, false, null);
+    return nd.data.reduce((x, y) => x + y, 0);
+  });
+  nd.min = new PyNative('min', (a, kw) => {
+    const g = ndAxisArgs(a, kw);
+    if(g) return g.R(nd, g.ax, (x, y) => (x < y ? x : y), false, null);
+    return nd.data.reduce((x, y) => (x < y ? x : y));
+  });
+  nd.max = new PyNative('max', (a, kw) => {
+    const g = ndAxisArgs(a, kw);
+    if(g) return g.R(nd, g.ax, (x, y) => (x > y ? x : y), false, null);
+    return nd.data.reduce((x, y) => (x > y ? x : y));
+  });
   nd.argmax = new PyNative('argmax', () => { let bi = 0; for(let i = 1; i < nd.size; i++) if(nd.data[i] > nd.data[bi]) bi = i; return bi; });
   // [v1.21.56] 方法面补齐
   nd.any = new PyNative('any', () => { for(const v of nd.data) if(pyTruth(v)) return true; return false; });

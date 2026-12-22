@@ -176,12 +176,73 @@ const VALUE_CLASS = {
   'range': T_RANGE, 'bytes': T_BYTES, 'NoneType': T_NONE,
   'function': T_FUNC, 'object': T_OBJECT, 'type': T_TYPE
 };
+// [v1.21.73] traceback 类对象（type(e.__traceback__).__name__ == 'traceback'）
+const T_TB = makeType('traceback');
 const BUILTIN_TYPE_FOR = {int: T_INT, float: T_FLOAT, str: T_STR, bool: T_BOOL, list: T_LIST,
   dict: T_DICT, set: T_SET, tuple: T_TUPLE, range: T_RANGE, bytes: T_BYTES,
-  NoneType: T_NONE, function: T_FUNC, object: T_OBJECT, type: T_TYPE,
+  NoneType: T_NONE, function: T_FUNC, object: T_OBJECT, type: T_TYPE, traceback: T_TB,
   // [v1.21.55] np.ndarray 的 type() 映射（此前落到 object）
   ndarray: (() => { const c = new PyClass('ndarray', null); return c; })()};
 for(const t of Object.values(BUILTIN_TYPE_FOR)) if(t !== T_OBJECT && !t.base) t.base = T_OBJECT;
+// ═══ [v1.21.73] 内建容器子类（class L(list) / class D(dict) / class S(set)）═══
+// 此前子类实例是纯 PyInstance：没有底层存储、list 类也没有 __init__ →
+// __init__ 里 super().__init__(x) / list.__init__(self, x) 直接
+// AttributeError: type object 'list' has no attribute '__init__'，
+// 而且实例连 len()/迭代/打印都不具备。现在实例用原生容器承载并挂 __cls，
+// 方法查找先走子类，再落回内建行为。
+globalThis.__pyBuiltinBaseKind = function builtinBaseKind(cls){
+  let c = cls ? cls.base : null, g = 0;
+  while(c && g++ < 64){
+    if(c === T_LIST) return 'list';
+    if(c === T_DICT) return 'dict';
+    if(c === T_SET) return 'set';
+    c = c.base;
+  }
+  return null;
+}
+// 不依赖解释器实例的可迭代→数组（给 __init__ 用）
+globalThis.__pyRawToList = function rawToList(v){
+  if(v === null || v === undefined) return [];
+  if(Array.isArray(v)) return v.slice();
+  if(typeof v === 'string') return [...v];
+  if(v && v.__tup) return v.a.slice();
+  if(v && v.__pydict) return [...v.m.values()].map(q => q[0]);
+  if(v && v.__pyset) return [...v.m.values()].map(q => q[0]);
+  if(v && v.__range){ const out = []; let x = v.start; for(let n = 0; n < v.len; n++){ out.push(x); x += v.step; } return out; }
+  if(v && v.__deque && v.a) return v.a.slice();
+  if(v && v.__isiter){ const out = []; try { for(;;) out.push(v.next()); } catch(e){ if(!(e instanceof StopIt)) throw e; } return out; }
+  if(v && v.__cls && typeof v.length === 'number') return Array.prototype.slice.call(v);
+  throw new PyErr('TypeError', "'" + typeName(v) + "' object is not iterable");
+}
+// list.__init__(self, iterable=())：原地替换内容（self 可能是原生数组）
+T_LIST.ns.set('__init__', new PyNative('__init__', (a) => {
+  const self = a[0];
+  const src = (a.length > 1 && a[1] !== null && a[1] !== undefined) ? globalThis.__pyRawToList(a[1]) : [];
+  if(Array.isArray(self)){ self.length = 0; for(const x of src) self.push(x); return null; }
+  if(self && self.attrs) self.attrs.set('__listdata', src);
+  return null;
+}));
+// dict.__init__(self, mapping=(), **kwargs)
+T_DICT.ns.set('__init__', new PyNative('__init__', (a, kw) => {
+  const self = a[0];
+  if(!self || !self.__pydict) return null;
+  const src = a.length > 1 ? a[1] : null;
+  if(src && src.__pydict){ for(const [h, q] of src.m) self.m.set(h, [q[0], q[1]]); }
+  else if(src){
+    if(src.__pyinst && src.attrs){ for(const [k, v] of src.attrs) self.m.set(hashKey(k), [k, v]); }
+    else for(const k of globalThis.__pyRawToList(src)) self.m.set(hashKey(k), [k, null]);
+  }
+  for(const k of Object.keys(kw || {})) self.m.set(hashKey(k), [k, kw[k]]);
+  return null;
+}));
+// set.__init__(self, iterable=())
+T_SET.ns.set('__init__', new PyNative('__init__', (a) => {
+  const self = a[0];
+  if(!self || !self.__pyset) return null;
+  if(a.length > 1 && a[1] !== null && a[1] !== undefined) for(const x of globalThis.__pyRawToList(a[1])) self.m.set(hashKey(x), [x, x]);
+  return null;
+}));
+
 
 const PARENT_OF = {};
 {
@@ -1082,6 +1143,10 @@ function pyIsInstance(v, t){
       if(t === T_BYTES) return tn === 'bytes';
       if(t === T_FUNC) return tn === 'function' || tn === 'builtin_function_or_method' || tn === 'method';
       return false;
+    }
+    if(v && v.__cls){   // [v1.21.73] 容器子类实例（原生数组/PyDict/PySet）
+      let c0 = v.__cls;
+      while(c0){ if(c0 === t) return true; c0 = c0.base; }
     }
     if(v && v.__pyinst){
       let c = v.cls;
@@ -4991,9 +5056,25 @@ globalThis.__pyModules = {
     });
     // [v1.21.63] extract_tb：帧列表 [(filename, lineno, name, text), ...]
     N('extract_tb', (a) => {
-      const e = excOf(a);
-      const frs = (e && e.tb) || (e && e.attrs && e.attrs.get && e.attrs.get('__traceback__')) || [];
-      return frs.map(fr => (fr && fr.__tup) ? new Tup([fr.a[0], fr.a[1], fr.a[2], '']) : new Tup([fr.file || '<string>', fr.line, fr.func || '<module>', '']));
+      const arg0 = (a && a.length) ? a[0] : null;
+      let frs;
+      // [v1.21.73] 直接传 tb 对象（extract_tb(e.__traceback__)）也要能展开
+      if(arg0 && arg0.__tb){
+        frs = arg0;
+      } else {
+        const e = excOf(a);
+        frs = (e && e.tb) || (e && e.attrs && e.attrs.get && e.attrs.get('__traceback__')) || [];
+      }
+      // [v1.21.73] __traceback__ 已是 tb 链：走 tb_next 展开
+      if(frs && frs.__tb){
+        const arr0 = []; let n0 = frs, g0 = 0;
+        while(n0 && g0++ < 200){ arr0.push(n0); n0 = n0.tb_next; }
+        frs = arr0;
+      }
+      return frs.map(fr => {
+        if(fr && fr.__tb) return new Tup([fr.tb_frame.f_code.co_filename, fr.tb_lineno, fr.tb_frame.f_code.co_name, '']);
+        return (fr && fr.__tup) ? new Tup([fr.a[0], fr.a[1], fr.a[2], '']) : new Tup([fr.file || '<string>', fr.line, fr.func || '<module>', '']);
+      });
     });
     return m;
   },

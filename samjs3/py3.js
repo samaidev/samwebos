@@ -907,6 +907,66 @@ function installBuiltins(iv, env){
   B('classmethod', (args) => { const f = args[0]; if(f && typeof f === 'object') f.__classmethod = true; return f; });
   B('property', (args) => ({__pyobj__: true, __property: true, fget: args[0] || null, fset: args[1] || null, fdel: args[2] || null}));
   B('open', (args, kw) => pyOpen(iv, args, kw));
+  // [v1.21.65] exec 内建（此前 NameError）：支持 exec(code) / exec(code, ns)，
+  // 把执行后的 def/赋值回填进 ns（PyDict 或 module 对象），这才是 exec 的语义
+  B('exec', (args) => {
+    const src = pyStr(args[0]);
+    const g = args.length > 1 ? args[1] : null;
+    const sub = new globalThis.__pyInterp({
+      out: (s) => iv.out(s), err: (s) => iv.errOut(s),
+      fs: iv.fs, wsLoader: iv.wsLoader, modCache: iv.modCache,
+      sysMods: iv.sysMods, sysPath: iv.sysPath,
+    });
+    // 先跑空串把 modEnv/builtinsEnv 建好并挂到 session（之后 runTop 复用同一 env）
+    sub.session = { env: null };
+    sub.runTop('', false);
+    const env = sub.session.env;
+    if (!env) throw new PyErr('RuntimeError', 'exec 初始化失败');
+    // 注入已有命名空间
+    const put = (k, v) => { try { env.setLocal(String(k), v); } catch (e2) { /* 跳过非法名 */ } };
+    if (g && g.__pydict) {
+      for (const [, pair] of g.m) put(pyStr(pair[0]), pair[1]);
+    } else if (g && g.__pyinst && g.attrs) {
+      for (const [k, v] of g.attrs) put(k, v);
+    } else if (g && g.__pymodule && g.ns) {
+      for (const [k, v] of g.ns) put(k, v);
+    }
+    const r = sub.runTop(src, true);
+    if (r && r.ok === false) {
+      throw new PyErr('RuntimeError', 'exec 执行失败: ' +
+        String(r.error || '').trim().split('\n').slice(-1)[0]);
+    }
+    // 回填（跳过内建注入的 dunder）
+    const keys = [];
+    for (const [k, v] of env.v) if (!/^__/.test(k)) keys.push([k, v]);
+    if (g && g.__pydict) {
+      for (const [k, v] of keys) g.m.set(hashKey(k), [k, v]);
+    } else if (g && g.__pyinst && g.attrs) {
+      for (const [k, v] of keys) g.attrs.set(k, v);
+    } else if (g && g.__pymodule && g.ns) {
+      for (const [k, v] of keys) g.ns.set(k, v);
+    }
+    return null;
+  });
+  // [v1.21.65] globals()/locals()：返回当前模块命名空间快照（exec 常用）
+  B('globals', () => {
+    const d = new PyDict();
+    const env = iv.modEnv;
+    if (env) {
+      let e = env, g = 0;
+      while (e && g++ < 64) {
+        for (const [k, v] of e.v) d.m.set(hashKey(k), [k, v]);
+        e = e.parent;
+      }
+    }
+    return d;
+  });
+  B('locals', () => {
+    const d = new PyDict();
+    const env = iv.modEnv;
+    if (env) for (const [k, v] of env.v) d.m.set(hashKey(k), [k, v]);
+    return d;
+  });
   B('exit', (args) => { const c = args.length ? pyToNum(args[0]) : 0; const e = new PyErr('SystemExit', String(c)); e.val = c; throw e; });
   B('quit', (args) => { const c = args.length ? pyToNum(args[0]) : 0; const e = new PyErr('SystemExit', String(c)); e.val = c; throw e; });
   B('bytes', (args) => {

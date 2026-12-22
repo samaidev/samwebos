@@ -714,10 +714,13 @@ class Interp {
                   // type(e).__name__ 得 'object'、e.args 缺失（AI 调试惯用式
                   // 全崩）。现在按需包装成对应内建异常类的实例。
                   if(ex.name){
-                    let bindVal = e.val;
-                    if(bindVal === undefined || bindVal === null || bindVal === e){
-                      bindVal = this.excInstance(e);
-                    }
+                    // [v1.21.65] 只有「真异常实例」才直接绑定；sys.exit(3) 这类
+                    // e.val 是普通标量（int/str），绑标量会让 e.code / e.args 全崩
+                    //（此前 except SystemExit as e 的 e 就是个 int）
+                    const v0 = e.val;
+                    const isInst = !!(v0 && (v0.__pyinst || (v0.__pyclass) ||
+                      (v0.__pyobj__ && !v0.__pyerr)));
+                    const bindVal = isInst ? v0 : this.excInstance(e);
                     env.setLocal(ex.name, bindVal);
                   }
                   this.currentErr = e;
@@ -919,6 +922,17 @@ class Interp {
     if(e.cause) inst.attrs.set('__cause__', e.cause);
     if(e.context) inst.attrs.set('__context__', e.context);
     if(e.suppressContext) inst.attrs.set('__suppress_context__', true);
+    // [v1.21.65] SystemExit.code：sys.exit(3) 捕获后 e.code 应为 3
+    //（此前 errToInst 只塞 args，e.code 报 AttributeError）
+    if(tn === 'SystemExit'){
+      let code = e.val;
+      if(code === undefined || code === null || code === ''){
+        const a0 = (inst.attrs.has('args') ? inst.attrs.get('args') : null);
+        const arr = a0 && a0.__tup ? a0.a : (Array.isArray(a0) ? a0 : []);
+        code = arr.length ? arr[0] : 0;
+      }
+      inst.attrs.set('code', code);
+    }
     // [v1.21.63] e.__traceback__ 可遍历：每帧 (file, line, func) 元组，
     // 定位异常时不必再靠探针打点
     if(e.tb && e.tb.length){
@@ -1161,7 +1175,23 @@ class Interp {
       case 'tup': return new Tup(e.a.map(x => this.eval(x, env)));
       case 'dict': {
         const d = new PyDict();
-        for(const [k, v] of e.a){ const kv = this.eval(k, env), vv = this.eval(v, env); d.m.set(hashKey(kv), [kv, vv]); }
+        for(const [k, v] of e.a){
+          if(k === null){
+            // [v1.21.65] {**mapping}：dict 直并；其它 mapping 走 keys()/__getitem__
+            const sv = this.eval(v, env);
+            if(sv && sv.__pydict){ for(const [hk, pair] of sv.m) d.m.set(hk, pair); }
+            else if(sv && sv.__pyobj__ && sv.keys && sv.__getitem__){
+              for(const kk of this.iterOf(sv.keys(), e.line)) d.m.set(hashKey(kk), [kk, this.getIndex(sv, kk, e.line)]);
+            } else if(sv === null || sv === undefined){
+              /* {**None} 在 CPython 报 TypeError，这里宽容跳过 */
+            } else {
+              throw new PyErr('TypeError', "'" + pyType(sv) + "' object is not a mapping");
+            }
+            continue;
+          }
+          const kv = this.eval(k, env), vv = this.eval(v, env);
+          d.m.set(hashKey(kv), [kv, vv]);
+        }
         return d;
       }
       case 'set': {

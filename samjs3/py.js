@@ -942,6 +942,18 @@ function parsePy(toks){
         next();
         // dict / set / 推导
         if(at('}')){ next(); return {t: 'dict', a: [], line: t.line}; }
+        // [v1.21.65] 字典解包字面量 {**a, 'k': v}：spread 项用 [null, expr] 表示
+        if(at('**')){
+          const a2 = [];
+          while(true){
+            if(at('**')){ next(); a2.push([null, parseExpr()]); }
+            else { const kk = parseExpr(); expect(':'); a2.push([kk, parseExpr()]); }
+            if(at(',')){ next(); if(at('}')) break; continue; }
+            break;
+          }
+          expect('}');
+          return {t: 'dict', a: a2, line: t.line};
+        }
         const first = parseExpr();
         if(at(':')){
           next();
@@ -953,6 +965,7 @@ function parsePy(toks){
           }
           const a = [[first, v]];
           while(at(',')){ next(); if(at('}')) break;
+            if(at('**')){ next(); a.push([null, parseExpr()]); continue; }
             const k2 = parseExpr(); expect(':'); const v2 = parseExpr(); a.push([k2, v2]); }
           expect('}');
           return {t: 'dict', a, line: t.line};
@@ -1831,10 +1844,13 @@ class Interp {
                   // type(e).__name__ 得 'object'、e.args 缺失（AI 调试惯用式
                   // 全崩）。现在按需包装成对应内建异常类的实例。
                   if(ex.name){
-                    let bindVal = e.val;
-                    if(bindVal === undefined || bindVal === null || bindVal === e){
-                      bindVal = this.excInstance(e);
-                    }
+                    // [v1.21.65] 只有「真异常实例」才直接绑定；sys.exit(3) 这类
+                    // e.val 是普通标量（int/str），绑标量会让 e.code / e.args 全崩
+                    //（此前 except SystemExit as e 的 e 就是个 int）
+                    const v0 = e.val;
+                    const isInst = !!(v0 && (v0.__pyinst || (v0.__pyclass) ||
+                      (v0.__pyobj__ && !v0.__pyerr)));
+                    const bindVal = isInst ? v0 : this.excInstance(e);
                     env.setLocal(ex.name, bindVal);
                   }
                   this.currentErr = e;
@@ -2036,6 +2052,17 @@ class Interp {
     if(e.cause) inst.attrs.set('__cause__', e.cause);
     if(e.context) inst.attrs.set('__context__', e.context);
     if(e.suppressContext) inst.attrs.set('__suppress_context__', true);
+    // [v1.21.65] SystemExit.code：sys.exit(3) 捕获后 e.code 应为 3
+    //（此前 errToInst 只塞 args，e.code 报 AttributeError）
+    if(tn === 'SystemExit'){
+      let code = e.val;
+      if(code === undefined || code === null || code === ''){
+        const a0 = (inst.attrs.has('args') ? inst.attrs.get('args') : null);
+        const arr = a0 && a0.__tup ? a0.a : (Array.isArray(a0) ? a0 : []);
+        code = arr.length ? arr[0] : 0;
+      }
+      inst.attrs.set('code', code);
+    }
     // [v1.21.63] e.__traceback__ 可遍历：每帧 (file, line, func) 元组，
     // 定位异常时不必再靠探针打点
     if(e.tb && e.tb.length){
@@ -2278,7 +2305,23 @@ class Interp {
       case 'tup': return new Tup(e.a.map(x => this.eval(x, env)));
       case 'dict': {
         const d = new PyDict();
-        for(const [k, v] of e.a){ const kv = this.eval(k, env), vv = this.eval(v, env); d.m.set(hashKey(kv), [kv, vv]); }
+        for(const [k, v] of e.a){
+          if(k === null){
+            // [v1.21.65] {**mapping}：dict 直并；其它 mapping 走 keys()/__getitem__
+            const sv = this.eval(v, env);
+            if(sv && sv.__pydict){ for(const [hk, pair] of sv.m) d.m.set(hk, pair); }
+            else if(sv && sv.__pyobj__ && sv.keys && sv.__getitem__){
+              for(const kk of this.iterOf(sv.keys(), e.line)) d.m.set(hashKey(kk), [kk, this.getIndex(sv, kk, e.line)]);
+            } else if(sv === null || sv === undefined){
+              /* {**None} 在 CPython 报 TypeError，这里宽容跳过 */
+            } else {
+              throw new PyErr('TypeError', "'" + pyType(sv) + "' object is not a mapping");
+            }
+            continue;
+          }
+          const kv = this.eval(k, env), vv = this.eval(v, env);
+          d.m.set(hashKey(kv), [kv, vv]);
+        }
         return d;
       }
       case 'set': {
@@ -4532,6 +4575,66 @@ function installBuiltins(iv, env){
   B('classmethod', (args) => { const f = args[0]; if(f && typeof f === 'object') f.__classmethod = true; return f; });
   B('property', (args) => ({__pyobj__: true, __property: true, fget: args[0] || null, fset: args[1] || null, fdel: args[2] || null}));
   B('open', (args, kw) => pyOpen(iv, args, kw));
+  // [v1.21.65] exec 内建（此前 NameError）：支持 exec(code) / exec(code, ns)，
+  // 把执行后的 def/赋值回填进 ns（PyDict 或 module 对象），这才是 exec 的语义
+  B('exec', (args) => {
+    const src = pyStr(args[0]);
+    const g = args.length > 1 ? args[1] : null;
+    const sub = new globalThis.__pyInterp({
+      out: (s) => iv.out(s), err: (s) => iv.errOut(s),
+      fs: iv.fs, wsLoader: iv.wsLoader, modCache: iv.modCache,
+      sysMods: iv.sysMods, sysPath: iv.sysPath,
+    });
+    // 先跑空串把 modEnv/builtinsEnv 建好并挂到 session（之后 runTop 复用同一 env）
+    sub.session = { env: null };
+    sub.runTop('', false);
+    const env = sub.session.env;
+    if (!env) throw new PyErr('RuntimeError', 'exec 初始化失败');
+    // 注入已有命名空间
+    const put = (k, v) => { try { env.setLocal(String(k), v); } catch (e2) { /* 跳过非法名 */ } };
+    if (g && g.__pydict) {
+      for (const [, pair] of g.m) put(pyStr(pair[0]), pair[1]);
+    } else if (g && g.__pyinst && g.attrs) {
+      for (const [k, v] of g.attrs) put(k, v);
+    } else if (g && g.__pymodule && g.ns) {
+      for (const [k, v] of g.ns) put(k, v);
+    }
+    const r = sub.runTop(src, true);
+    if (r && r.ok === false) {
+      throw new PyErr('RuntimeError', 'exec 执行失败: ' +
+        String(r.error || '').trim().split('\n').slice(-1)[0]);
+    }
+    // 回填（跳过内建注入的 dunder）
+    const keys = [];
+    for (const [k, v] of env.v) if (!/^__/.test(k)) keys.push([k, v]);
+    if (g && g.__pydict) {
+      for (const [k, v] of keys) g.m.set(hashKey(k), [k, v]);
+    } else if (g && g.__pyinst && g.attrs) {
+      for (const [k, v] of keys) g.attrs.set(k, v);
+    } else if (g && g.__pymodule && g.ns) {
+      for (const [k, v] of keys) g.ns.set(k, v);
+    }
+    return null;
+  });
+  // [v1.21.65] globals()/locals()：返回当前模块命名空间快照（exec 常用）
+  B('globals', () => {
+    const d = new PyDict();
+    const env = iv.modEnv;
+    if (env) {
+      let e = env, g = 0;
+      while (e && g++ < 64) {
+        for (const [k, v] of e.v) d.m.set(hashKey(k), [k, v]);
+        e = e.parent;
+      }
+    }
+    return d;
+  });
+  B('locals', () => {
+    const d = new PyDict();
+    const env = iv.modEnv;
+    if (env) for (const [k, v] of env.v) d.m.set(hashKey(k), [k, v]);
+    return d;
+  });
   B('exit', (args) => { const c = args.length ? pyToNum(args[0]) : 0; const e = new PyErr('SystemExit', String(c)); e.val = c; throw e; });
   B('quit', (args) => { const c = args.length ? pyToNum(args[0]) : 0; const e = new PyErr('SystemExit', String(c)); e.val = c; throw e; });
   B('bytes', (args) => {

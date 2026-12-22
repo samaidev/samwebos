@@ -942,6 +942,18 @@ function parsePy(toks){
         next();
         // dict / set / 推导
         if(at('}')){ next(); return {t: 'dict', a: [], line: t.line}; }
+        // [v1.21.65] 字典解包字面量 {**a, 'k': v}：spread 项用 [null, expr] 表示
+        if(at('**')){
+          const a2 = [];
+          while(true){
+            if(at('**')){ next(); a2.push([null, parseExpr()]); }
+            else { const kk = parseExpr(); expect(':'); a2.push([kk, parseExpr()]); }
+            if(at(',')){ next(); if(at('}')) break; continue; }
+            break;
+          }
+          expect('}');
+          return {t: 'dict', a: a2, line: t.line};
+        }
         const first = parseExpr();
         if(at(':')){
           next();
@@ -953,6 +965,7 @@ function parsePy(toks){
           }
           const a = [[first, v]];
           while(at(',')){ next(); if(at('}')) break;
+            if(at('**')){ next(); a.push([null, parseExpr()]); continue; }
             const k2 = parseExpr(); expect(':'); const v2 = parseExpr(); a.push([k2, v2]); }
           expect('}');
           return {t: 'dict', a, line: t.line};

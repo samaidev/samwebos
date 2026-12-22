@@ -2761,12 +2761,14 @@ globalThis.__pyModules = {
             const it = raw[i];
             const io = (it && it.__pydict) ? dictToObj(it) : (asArr(it) ? { pos: it } : null);
             if(!io) continue;
+            // [v1.21.102] color/opacity 未显式给出时**留空**，交给渲染器继承组色。
+            // 写死颜色会让 s.move('grp', color=...) 整组改色永远不生效（item 自带旧色）。
             list.push({
               pos: vec(io.pos, [0, 0, 0]),
               rot: vec(io.rot, [0, 0, 0]),
               scale: vec(io.scale, [1, 1, 1]),
-              color: col(io.color, o.color !== undefined ? o.color : '#4f8cff'),
-              opacity: Math.max(0, Math.min(1, num(io.opacity !== undefined ? io.opacity : o.opacity, 1)))
+              color: io.color !== undefined ? col(io.color, '#4f8cff') : undefined,
+              opacity: io.opacity !== undefined ? Math.max(0, Math.min(1, num(io.opacity, 1))) : undefined
             });
           }
           if(!list.length) throw new PyErr('ValueError', 'instances() 需要非空 items=[{pos:[x,y,z], ...}, ...]');
@@ -2789,8 +2791,9 @@ globalThis.__pyModules = {
             pos: vec(o.pos, [0, 0, 0]),
             rot: vec(o.rot, [0, 0, 0]),
             scale: vec(o.scale, [1, 1, 1]),
-            opacity: 1
+            opacity: o.opacity !== undefined ? Math.max(0, Math.min(1, num(o.opacity, 1))) : 1
           };
+          if(o.color !== undefined) sp.color = col(o.color, '#4f8cff');
           // [v1.21.100] 组对象必须拿得到句柄：没传 id 时 pushObj 会退回 scene 本身，
           // 于是 g.move(pos=...) 变成 scene.move() → 报「move() 需要 id」，整组永远动不了。
           const oid = oidOf(o);
@@ -2805,6 +2808,22 @@ globalThis.__pyModules = {
         // ── [v1.21.90] pick(nx, ny)：屏幕点选，返回命中的对象 id（没中就 ''）──
         // 用相机参数 + 每个对象的包围球做射线求交（够点选车辆/棋子/格子），
         // 不依赖渲染器回调，所以在 Python 里同步拿结果。
+        // 只读：上一次 pick() 的详情（含实例组里命中的第几个）
+        Object.defineProperty(sObj, 'last_pick', {
+          enumerable: false, configurable: true,
+          get: () => {
+            const lp = scene.__lastPick;
+            if(!lp) return '';
+            const d = new PyDict();
+            // PyDict 的 Map 存的是 [键, 值] 对，键用 hashKey —— 直接 set('id', v) 会
+            // 让 Python 侧 s.last_pick['id'] 抛 KeyError（踩过一次，别改回去）
+            d.m.set(hashKey('id'), ['id', lp.id]);
+            d.m.set(hashKey('index'), ['index', lp.index]);
+            d.m.set(hashKey('pos'), ['pos', lp.pos]);
+            d.m.set(hashKey('kind'), ['kind', lp.base]);
+            return d;
+          }
+        });
         sObj.pick = new PyNative('pick', (aa) => {
           const nx = Math.max(0, Math.min(1, num(aa[0], 0.5)));
           const ny = Math.max(0, Math.min(1, num(aa[1], 0.5)));
@@ -2830,9 +2849,64 @@ globalThis.__pyModules = {
           ]);
           let best = null, bestT = Infinity;
           const objs = scene.objects || [];
+          // [v1.21.102] 实例组的拾取：整组原来被 continue 跳过，路灯/棋子这类
+          // `instances` 物体完全点不中。这里按「组变换 × 单实例变换」算出每个实例
+          // 的世界球心，各自做球-射线求交；命中记录到 scene.__lastPick（s.last_pick）。
+          const rotVec3 = (v, r) => {
+            const x = v[0] || 0, y = v[1] || 0, z = v[2] || 0;
+            const cx = Math.cos(r[0] || 0), sx = Math.sin(r[0] || 0);
+            const cy = Math.cos(r[1] || 0), sy = Math.sin(r[1] || 0);
+            const cz = Math.cos(r[2] || 0), sz = Math.sin(r[2] || 0);
+            const ax = cz * x - sz * y, ay = sz * x + cz * y, az = z;       // RZ
+            const bx = ax, by = cx * ay - sx * az, bz = sx * ay + cx * az;   // RX
+            return [cy * bx + sy * bz, by, -sy * bx + cy * bz];              // RY
+          };
+          const specRadius = (b) => {
+            const sz2 = b.size || [1, 1, 1];
+            const t2 = String(b.t || 'box');
+            if(t2 === 'box') return 0.5 * Math.sqrt(sz2[0] * sz2[0] + sz2[1] * sz2[1] + sz2[2] * sz2[2]);
+            if(t2 === 'sphere') return num(b.r, 0.5);
+            if(t2 === 'cylinder' || t2 === 'cone') return Math.sqrt(num(b.r, 0.5) * num(b.r, 0.5) + num(b.h, 1) * num(b.h, 1) * 0.25);
+            if(t2 === 'torus') return num(b.r, 0.6) + num(b.tube, 0.16);
+            if(t2 === 'plane') return 0.5 * Math.sqrt(sz2[0] * sz2[0] + sz2[1] * sz2[1]);
+            return 0.5 * 1.73;
+          };
+          scene.__lastPick = null;
+          const hitBall = (c, rad) => {
+            const oc = sub(eye, c);
+            const b = dot(oc, dir);
+            const cc = dot(oc, oc) - rad * rad;
+            const disc = b * b - cc;
+            if(disc < 0) return -1;
+            const sq = Math.sqrt(disc);
+            const t0 = -b - sq;
+            const t1 = -b + sq;
+            return t0 >= 0 ? t0 : (t1 >= 0 ? t1 : -1);
+          };
           for(let i = 0; i < objs.length; i++){
             const ob = objs[i];
             if(!ob || !ob.id) continue;
+            if(ob.t === 'inst'){
+              const gpos = ob.pos || [0, 0, 0], grot = ob.rot || [0, 0, 0], gsc = ob.scale || [1, 1, 1];
+              const items0 = ob.items || [];
+              const brad = specRadius(ob.base || {});
+              for(let k = 0; k < items0.length; k++){
+                const it = items0[k] || {};
+                const ip = it.pos || [0, 0, 0], isc = it.scale || [1, 1, 1];
+                const lp = rotVec3([ip[0] * gsc[0], ip[1] * gsc[1], ip[2] * gsc[2]], grot);
+                const c = [gpos[0] + lp[0], gpos[1] + lp[1], gpos[2] + lp[2]];
+                const mul = Math.max(Math.abs(isc[0]), Math.abs(isc[1]), Math.abs(isc[2])) *
+                  Math.max(Math.abs(gsc[0]), Math.abs(gsc[1]), Math.abs(gsc[2]));
+                const rad = Math.max(0.02, brad * mul);
+                const th2 = hitBall(c, rad);
+                if(th2 >= 0 && th2 < bestT){
+                  bestT = th2;
+                  best = ob.id;
+                  scene.__lastPick = { id: ob.id, index: k, pos: c, base: String((ob.base || {}).t || 'box') };
+                }
+              }
+              continue;
+            }
             const c = ob.pos || [0, 0, 0];
             const sc = ob.scale || [1, 1, 1];
             let rad = 0.5;
@@ -2841,7 +2915,7 @@ globalThis.__pyModules = {
             else if(ob.t === 'cylinder' || ob.t === 'cone') rad = Math.max(num(ob.r, 0.5), num(ob.h, 1) * 0.5) * Math.max(sc[0], sc[1], sc[2]);
             else if(ob.t === 'torus') rad = (num(ob.r, 0.6) + num(ob.tube, 0.16)) * Math.max(sc[0], sc[1], sc[2]);
             else if(ob.t === 'plane'){ const sz2 = ob.size || [6, 6]; rad = 0.5 * Math.max(sz2[0] * sc[0], sz2[1] * sc[1]); }
-            else if(ob.t === 'mesh' || ob.t === 'line' || ob.t === 'points' || ob.t === 'inst') continue;
+            else if(ob.t === 'mesh' || ob.t === 'line' || ob.t === 'points') continue;
             const oc = sub(eye, c);
             const b = dot(oc, dir);
             const cc = dot(oc, oc) - rad * rad;
@@ -2851,7 +2925,10 @@ globalThis.__pyModules = {
             const t0 = -b - sq;
             const tHit = t0 >= 0 ? t0 : (-b + sq);
             if(tHit < 0) continue;
-            if(tHit < bestT){ bestT = tHit; best = ob.id; }
+            if(tHit < bestT){
+              bestT = tHit; best = ob.id;
+              scene.__lastPick = { id: ob.id, index: -1, pos: c, base: String(ob.t || '') };
+            }
           }
           return best === null ? '' : best;
         });

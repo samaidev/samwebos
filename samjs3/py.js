@@ -5829,7 +5829,15 @@ globalThis.__pyModules = {
     // [v1.21.93] dirty：Python 侧任何界面改动都自增一次。页面在 svc tick 后比对它，
     // 变了才 setData 重绘——这是「3D 画面只在点击时刷新」的根因修复：
     // 此前 tick 驱动改了场景却没人通知页面，只有用户点一下（走 guiEvent）才重绘。
-    const root = () => { if(!iv.__gui) iv.__gui = { seq: 0, wins: [], cbs: {}, dirty: 0 }; return iv.__gui; };
+    const root = () => {
+      if(!iv.__gui) iv.__gui = { seq: 0, wins: [], cbs: {}, dirty: 0, shots: [], shotSeq: 0, shotState: {} };
+      // [v1.21.104] 老解释器对象补齐截图字段（跨版本热重载时不至于 undefined）
+      const g = iv.__gui;
+      if(!g.shots) g.shots = [];
+      if(!g.shotSeq) g.shotSeq = 0;
+      if(!g.shotState) g.shotState = {};
+      return g;
+    };
     const bumpUI = () => { try { root().dirty = (root().dirty || 0) + 1; } catch(e){} };
     // [v1.21.91] 窗口名额 4→6；liveapp 浮层不占这里的名额（两套分池计数）
     const MAXW = 6, MAXI = 60;
@@ -6908,9 +6916,56 @@ globalThis.__pyModules = {
         for(let i = 0; i < r2.wins.length; i++) if(r2.wins[i].id === id) { r2.wins.splice(i, 1); break; }
         return null;
       });
+      // [v1.21.104] 窗口截图：Python 只登记意图（页面才有 canvas），页面截完整理成 PNG
+      // 存进文件库，状态回写 root().shotState[seq]；用 gui.shot_status(ref) 查。
+      obj.screenshot = new PyNative('screenshot', (aa, kw2) => {
+        const o = kw2 || {};
+        const scale = Math.max(1, Math.min(3, num(o.scale, 2)));
+        const r2 = root();
+        r2.shotSeq += 1;
+        const seq = r2.shotSeq;
+        r2.shots.push({ seq: seq, id: id, scale: scale, at: Date.now() });
+        r2.shotState[seq] = { state: 'pending', path: '', note: '', id: id, at: Date.now() };
+        bumpUI();
+        return 'shot#' + seq;
+      });
       return obj;
     };
 
+    // [v1.21.104] 整层截图：win_id 省略 → 所有窗口合成一张
+    N('screenshot', (a, kw2) => {
+      const o = kw2 || {};
+      const widRaw = (o.win_id !== undefined) ? o.win_id : (o.id !== undefined ? o.id : a[0]);
+      const wid = (widRaw === null || widRaw === undefined) ? null : num(widRaw, 0);
+      const scale = Math.max(1, Math.min(3, num(o.scale, 2)));
+      const r2 = root();
+      r2.shotSeq += 1;
+      const seq = r2.shotSeq;
+      r2.shots.push({ seq: seq, id: wid, scale: scale, at: Date.now() });
+      r2.shotState[seq] = { state: 'pending', path: '', note: '', id: wid, at: Date.now() };
+      bumpUI();
+      return 'shot#' + seq;
+    });
+    // 查截图结果：state = pending / ready / fail；path 是文件库路径
+    N('shot_status', (a) => {
+      const r2 = root();
+      let ref = a[0];
+      let seq = 0;
+      if(typeof ref === 'string' && ref.indexOf('shot#') === 0) seq = Number(ref.slice(5)) || 0;
+      else seq = Number(pyToNum(ref)) || 0;
+      const st = r2.shotState[seq];
+      const d = new PyDict();
+      const put = (k, v) => d.m.set(hashKey(k), [k, v]);
+      if(!st){
+        put('state', 'unknown'); put('path', ''); put('note', '没有这个截图编号'); put('id', 0);
+        return d;
+      }
+      put('state', st.state || 'pending');
+      put('path', st.path || '');
+      put('note', st.note || '');
+      put('id', st.id === null || st.id === undefined ? 0 : st.id);
+      return d;
+    });
     N('win', (a) => mkWin(a[0], a[1], a[2]));
     N('close_all', () => { const r = root(); r.wins.length = 0; r.cbs = {}; return null; });
     N('count', () => root().wins.length);
@@ -6942,7 +6997,9 @@ globalThis.__pyModules = {
       + 's = w.scene3d(h=240, bg="#11151d", grid=True, axes=False, fog=None) → '
       + 's.box/sphere/cylinder/cone/torus/plane/line/points/mesh/move/remove/fog/light/camera/clear'
       + '（支持 id= 与 scale=，配合 svc.every(0.05, tick) 做实时 3D 动画/游戏）；'
-      + 'gui.snapshot(win_id=None) 取 JSON');
+      + 'gui.snapshot(win_id=None) 取 JSON 结构；'
+      + 'w.screenshot(scale=2) / gui.screenshot(win_id=None, scale=2) 让页面把窗口画成 PNG 存进'
+      + '文件库（返回 "shot#N"），再用 gui.shot_status("shot#N") 查 state/path/note');
     return m;
   },
 

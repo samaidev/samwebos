@@ -477,8 +477,12 @@ class Interp {
     // 子解释器里写的文件外层看不见（os.replace 报 FileNotFoundError、原子写只剩 .tmp）。
     this.fs = o.fsShared ? o.fsShared : Object.assign({}, o.fs || {});
     this.fsTouched = o.touchedShared ? o.touchedShared : {};
+    // [v1.21.96] 删除清单：os.remove/os.rmdir/os.rename 删掉的工作区文件必须
+    // 上报宿主，否则文件库（会话工作目录）里那条还在，下一轮 buildFsMap 又把它
+    // 预载回来 —— 用户看到的就是「删了不报错，文件还在」。
+    this.fsDeleted = o.deletedShared ? o.deletedShared : [];
     // [sznm] 步数预算（防 while True 卡死手机主线程；50M 步≈30-60s 上限）
-    this.stepBudget = (o.stepBudget === undefined ? Infinity : (o.stepBudget || Infinity));
+    this.stepBudget = (o.stepBudget === undefined ? 50000000 : o.stepBudget);
     this.steps = 0;
     // [sznm] 宿主注入位：NeedNetSig 挂起信号类 + 本地模块加载器
     this.NeedNetSig = o.NeedNetSig || null;
@@ -608,7 +612,7 @@ class Interp {
           this.exec(st, this.modEnv);
         }
       }
-      return {ok: true, code: 0, written: this.fsTouched};
+      return {ok: true, code: 0, written: this.fsTouched, deleted: this.fsDeleted};
     } catch(e){
       this.captureTb(e);   // [v1.21.58] 顶层语句错误也要带行号
       return this.formatError(e);
@@ -644,7 +648,7 @@ class Interp {
     // 否则 sys.exit(0) / raise Xxx 会被 exec 重新包成 RuntimeError 字符串，
     // 外层 except SystemExit / except ValueError 全部失效。原样冒泡。
     if(this.rethrow) throw e;
-    if(e instanceof RetS) return {ok: true, code: 0, written: this.fsTouched};
+    if(e instanceof RetS) return {ok: true, code: 0, written: this.fsTouched, deleted: this.fsDeleted};
     if(e instanceof LexErr){
       return {ok: false, code: 1, error: '  File "' + (this.srcName || '<string>') + '", line ' + (e.line || 1) + '\nSyntaxError: ' + e.msg + '\n'};
     }
@@ -662,14 +666,14 @@ class Interp {
             : (e.val !== undefined && e.val !== null && typeof e.val === 'number' ? e.val : 1);
         }
         return {ok: false, code: exitCode, exitCode: exitCode, systemExit: true,
-          error: 'SystemExit: ' + (raw0 === '' ? '0' : raw0) + '\n', written: this.fsTouched};
+          error: 'SystemExit: ' + (raw0 === '' ? '0' : raw0) + '\n', written: this.fsTouched, deleted: this.fsDeleted};
       }
-      return {ok: false, code: 1, error: this.tbText(e), written: this.fsTouched};
+      return {ok: false, code: 1, error: this.tbText(e), written: this.fsTouched, deleted: this.fsDeleted};
     }
     // [v1.21.21] JS 运行时崩（非 Python 语义错误）：压栈出手机语义——
     // 真机栈是微信运行时混淆名（d.fn/appservice.app.js:148）对用户和
     // 模型都无意义，只保留 JS 消息本体 + 一行指引。
-    return {ok: false, code: 1, error: '引擎内部错误: ' + (e && e.message || e) + '\n（非源码语法问题，重试通常无效；请简化代码或改用其他实现）\n', written: this.fsTouched};
+    return {ok: false, code: 1, error: '引擎内部错误: ' + (e && e.message || e) + '\n（非源码语法问题，重试通常无效；请简化代码或改用其他实现）\n', written: this.fsTouched, deleted: this.fsDeleted};
   }
 
   /* --- 语句执行 --- */

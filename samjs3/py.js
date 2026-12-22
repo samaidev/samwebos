@@ -1623,8 +1623,12 @@ class Interp {
     // 子解释器里写的文件外层看不见（os.replace 报 FileNotFoundError、原子写只剩 .tmp）。
     this.fs = o.fsShared ? o.fsShared : Object.assign({}, o.fs || {});
     this.fsTouched = o.touchedShared ? o.touchedShared : {};
+    // [v1.21.96] 删除清单：os.remove/os.rmdir/os.rename 删掉的工作区文件必须
+    // 上报宿主，否则文件库（会话工作目录）里那条还在，下一轮 buildFsMap 又把它
+    // 预载回来 —— 用户看到的就是「删了不报错，文件还在」。
+    this.fsDeleted = o.deletedShared ? o.deletedShared : [];
     // [sznm] 步数预算（防 while True 卡死手机主线程；50M 步≈30-60s 上限）
-    this.stepBudget = (o.stepBudget === undefined ? Infinity : (o.stepBudget || Infinity));
+    this.stepBudget = (o.stepBudget === undefined ? Infinity : o.stepBudget);
     this.steps = 0;
     // [sznm] 宿主注入位：NeedNetSig 挂起信号类 + 本地模块加载器
     this.NeedNetSig = o.NeedNetSig || null;
@@ -1754,7 +1758,7 @@ class Interp {
           this.exec(st, this.modEnv);
         }
       }
-      return {ok: true, code: 0, written: this.fsTouched};
+      return {ok: true, code: 0, written: this.fsTouched, deleted: this.fsDeleted};
     } catch(e){
       this.captureTb(e);   // [v1.21.58] 顶层语句错误也要带行号
       return this.formatError(e);
@@ -1790,7 +1794,7 @@ class Interp {
     // 否则 sys.exit(0) / raise Xxx 会被 exec 重新包成 RuntimeError 字符串，
     // 外层 except SystemExit / except ValueError 全部失效。原样冒泡。
     if(this.rethrow) throw e;
-    if(e instanceof RetS) return {ok: true, code: 0, written: this.fsTouched};
+    if(e instanceof RetS) return {ok: true, code: 0, written: this.fsTouched, deleted: this.fsDeleted};
     if(e instanceof LexErr){
       return {ok: false, code: 1, error: '  File "' + (this.srcName || '<string>') + '", line ' + (e.line || 1) + '\nSyntaxError: ' + e.msg + '\n'};
     }
@@ -1808,14 +1812,14 @@ class Interp {
             : (e.val !== undefined && e.val !== null && typeof e.val === 'number' ? e.val : 1);
         }
         return {ok: false, code: exitCode, exitCode: exitCode, systemExit: true,
-          error: 'SystemExit: ' + (raw0 === '' ? '0' : raw0) + '\n', written: this.fsTouched};
+          error: 'SystemExit: ' + (raw0 === '' ? '0' : raw0) + '\n', written: this.fsTouched, deleted: this.fsDeleted};
       }
-      return {ok: false, code: 1, error: this.tbText(e), written: this.fsTouched};
+      return {ok: false, code: 1, error: this.tbText(e), written: this.fsTouched, deleted: this.fsDeleted};
     }
     // [v1.21.21] JS 运行时崩（非 Python 语义错误）：压栈出手机语义——
     // 真机栈是微信运行时混淆名（d.fn/appservice.app.js:148）对用户和
     // 模型都无意义，只保留 JS 消息本体 + 一行指引。
-    return {ok: false, code: 1, error: '引擎内部错误: ' + (e && e.message || e) + '\n（非源码语法问题，重试通常无效；请简化代码或改用其他实现）\n', written: this.fsTouched};
+    return {ok: false, code: 1, error: '引擎内部错误: ' + (e && e.message || e) + '\n（非源码语法问题，重试通常无效；请简化代码或改用其他实现）\n', written: this.fsTouched, deleted: this.fsDeleted};
   }
 
   /* --- 语句执行 --- */
@@ -4886,7 +4890,7 @@ function installBuiltins(iv, env){
     const sub = new globalThis.__pyInterp({
       out: (s) => iv.out(s), err: (s) => iv.errOut(s),
       // [v1.21.66] 共用文件表：exec 内 open()/os.replace 与外部完全同图
-      fsShared: iv.fs, touchedShared: iv.fsTouched,
+      fsShared: iv.fs, touchedShared: iv.fsTouched, deletedShared: iv.fsDeleted,
       wsLoader: iv.wsLoader, modCache: iv.modCache,
       sysMods: iv.sysMods, sysPath: iv.sysPath,
     });
@@ -5482,7 +5486,7 @@ globalThis.__pyModules = {
       const mod = new PyModule(name);
       iv.modCache.set(name, mod);
       const sub = iv.spawnChild ? iv.spawnChild() : new globalThis.__pyInterp({
-        out: () => {}, err: () => {}, fs: iv.fs, wsLoader: iv.wsLoader, modCache: iv.modCache,
+        out: () => {}, err: () => {}, fsShared: iv.fs, fs: iv.fs, fsTouchedShared: iv.fsTouched, deletedShared: iv.fsDeleted, wsLoader: iv.wsLoader, modCache: iv.modCache,
         sysMods: iv.sysMods, sysPath: iv.sysPath
       });
       if(sub.__modInit === undefined) sub.__modInit = { name: name, package: '' };
@@ -5557,7 +5561,7 @@ globalThis.__pyModules = {
           exec_module: new PyNative('exec_module', (b) => {
             const mod = b[0];
             const sub = new globalThis.__pyInterp({
-              out: () => {}, err: () => {}, fs: iv.fs, wsLoader: iv.wsLoader,
+              out: () => {}, err: () => {}, fsShared: iv.fs, fs: iv.fs, fsTouchedShared: iv.fsTouched, deletedShared: iv.fsDeleted, wsLoader: iv.wsLoader,
               modCache: iv.modCache, sysMods: iv.sysMods, sysPath: iv.sysPath
             });
             sub.__modInit = { name: name, package: '' };
@@ -8974,6 +8978,14 @@ globalThis.__pyModules = {
       return t === '.' ? '' : t;
     };
     const wsHas = (p) => iv.fs.hasOwnProperty(normWs(p));
+    // [v1.21.96] 真删：fs 里删键 + 从待落盘里摘掉 + 记进删除清单（宿主据此
+    // 静默文件库那条记录，否则下一轮预载又回来）
+    const markDel = (b) => {
+      if(!iv.fsDeleted) iv.fsDeleted = [];
+      if(iv.fsDeleted.indexOf(b) < 0) iv.fsDeleted.push(b);
+      if(iv.fsTouched && iv.fsTouched.hasOwnProperty(b)) delete iv.fsTouched[b];
+      if(iv.fsmt && iv.fsmt.hasOwnProperty(b)) delete iv.fsmt[b];
+    };
     const wsIsDir = (p) => {
       const b = normWs(p);
       if(b === '') return true;   // 根恒存在
@@ -9019,10 +9031,29 @@ globalThis.__pyModules = {
       if(from === to) return null;
       iv.fs[to] = iv.fs[from]; delete iv.fs[from];
       if(iv.fsTouched){ if(iv.fsTouched.hasOwnProperty(from)) delete iv.fsTouched[from]; iv.fsTouched[to] = iv.fs[to]; }
+      // [v1.21.96] 源路径要按删除上报，否则文件库里旧名的记录会一直留着
+      // （git_pull/原子写 .tmp→正式名 后，文件页出现「x.tmp」幽灵条目）
+      markDel(from);
       return null;
     });
     N('rename', (a) => m.ns.get('replace').fn(a, {}));
-    N('rmdir', (a) => null);
+    // [v1.21.96] 旧实现恒返回 None（目录根本不会消失）。改为删整棵子树；
+    // 不存在抛 FileNotFoundError、对文件抛 NotADirectoryError（同 CPython）。
+    N('rmdir', (a) => {
+      const raw = pyStr(a[0]);
+      const b = normWs(raw);
+      if(b === '') throw new PyErr('OSError', '不允许删除工作区根目录');
+      if(!wsHas(b) && !wsIsDir(b))
+        throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + raw + "'");
+      if(wsHas(b) && !wsIsDir(b))
+        throw new PyErr('NotADirectoryError', "[Errno 20] Not a directory: '" + raw + "'");
+      const pre = b + '/';
+      const hits = [];
+      for(const k of Object.keys(iv.fs)) if(k === b || k.indexOf(pre) === 0) hits.push(k);
+      if(!hits.length) throw new PyErr('OSError', "[Errno 39] Directory not empty: '" + raw + "'");
+      for(const k of hits){ delete iv.fs[k]; markDel(k); }
+      return null;
+    });
     N('walk', (a) => {
       // [v1.21.55] os.walk：自顶向下生成 (root, dirs, files)
       const root = normWs(a.length ? pyStr(a[0]) : '');
@@ -9065,7 +9096,26 @@ globalThis.__pyModules = {
       }
       return [...names].sort();
     });
-    N('remove', (a) => { delete iv.fs[normWs(pyStr(a[0]))]; return null; });
+    // [v1.21.96] 旧实现 `delete iv.fs[...]; return null` 三个毛病一起修：
+    // ① 删纯 touched（本次执行刚写、还没落盘）的文件只删了 fs 视图，touched
+    //    里还在 → 收尾同步把它写回，等于没删；② 文件不存在也静默成功（Python
+    //    应抛 FileNotFoundError）；③ 不记删除清单，文件库那条永远留下。
+    N('remove', (a) => {
+      const raw = pyStr(a[0]);
+      const b = normWs(raw);
+      if(b === '') throw new PyErr('IsADirectoryError', "[Errno 21] Is a directory: '" + raw + "'");
+      const inFs = iv.fs.hasOwnProperty(b);
+      const inTouched = !!(iv.fsTouched && iv.fsTouched.hasOwnProperty(b));
+      if(inFs && wsIsDir(b))
+        throw new PyErr('IsADirectoryError', "[Errno 21] Is a directory: '" + raw + "'");
+      if(!inFs && !inTouched){
+        if(wsIsDir(b)) throw new PyErr('IsADirectoryError', "[Errno 21] Is a directory: '" + raw + "'");
+        throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + raw + "'");
+      }
+      delete iv.fs[b];
+      markDel(b);
+      return null;
+    });
     N('getenv', (a) => null);
     N('system', (a) => { throw new PyErr('OSError', '自研引擎不支持 os.system'); });
     N('makedirs', (a) => null);   // 虚拟 FS 目录隐式存在
@@ -10325,14 +10375,29 @@ globalThis.__pyModules = {
       if (iv.fs[src] === undefined) throw new PyErr('FileNotFoundError', "No such file: " + src);
       iv.fs[dst] = iv.fs[src]; return dst;
     });
+    // [v1.21.96] 真删助手：fs 键 + touched + 删除清单一起处理（同 os.markDel）
+    const erase = (b) => {
+      delete iv.fs[b];
+      if(iv.fsTouched && iv.fsTouched.hasOwnProperty(b)) delete iv.fsTouched[b];
+      if(iv.fsmt && iv.fsmt.hasOwnProperty(b)) delete iv.fsmt[b];
+      if(!iv.fsDeleted) iv.fsDeleted = [];
+      if(iv.fsDeleted.indexOf(b) < 0) iv.fsDeleted.push(b);
+    };
     N('move', (a) => {
       const src = pyStr(a[0]); const dst = pyStr(a[1]);
       if (iv.fs[src] === undefined) throw new PyErr('FileNotFoundError', "No such file: " + src);
-      iv.fs[dst] = iv.fs[src]; delete iv.fs[src]; return dst;
+      iv.fs[dst] = iv.fs[src]; erase(src); return dst;
     });
+    // [v1.21.96] 旧实现 `k.startsWith(path)`：删 '报告' 会把 '报告会/a.txt' 一起
+    // 删掉（前缀陷阱），且不记删除清单 → 文件页那条下一轮又被预载回来。
     N('rmtree', (a) => {
-      const path = pyStr(a[0]);
-      for (const k of Object.keys(iv.fs)) { if (k.startsWith(path)) delete iv.fs[k]; }
+      const b = String(pyStr(a[0]) == null ? '' : pyStr(a[0]))
+        .replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').replace(/\/+$/, '');
+      if (b === '') throw new PyErr('OSError', '不允许删除工作区根目录');
+      const pre = b + '/';
+      const hits = Object.keys(iv.fs).filter((k) => k === b || k.indexOf(pre) === 0);
+      if (!hits.length) throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + b + "'");
+      hits.forEach(erase);
       return null;
     });
     N('which', (a) => {
@@ -10367,11 +10432,26 @@ globalThis.__pyModules = {
       }, enumerable: true });
       this.exists = new PyNative('exists', () => iv.fs.hasOwnProperty(path));
       this.is_file = new PyNative('is_file', () => iv.fs.hasOwnProperty(path));
-      this.is_dir = new PyNative('is_dir', () => false);
+      // [v1.21.96] 旧实现恒 False（目录永远认不出来）；按有没有子键判断
+      this.is_dir = new PyNative('is_dir', () => {
+        const pre = path.replace(/\/+$/, '') + '/';
+        for (const k of Object.keys(iv.fs)) if (k.indexOf(pre) === 0) return true;
+        return false;
+      });
       this.read_text = new PyNative('read_text', () => { if (iv.fs[path] === undefined) throw new PyErr('FileNotFoundError', path); return iv.fs[path]; });
       this.write_text = new PyNative('write_text', (args) => { iv.fs[path] = pyStr(args[0]); return pyStr(args[0]).length; });
       this.mkdir = new PyNative('mkdir', () => null);
-      this.unlink = new PyNative('unlink', () => { delete iv.fs[path]; return null; });
+      // [v1.21.96] 真删 + 不存在报错（旧版静默 return None，删没删看不出来）
+      this.unlink = new PyNative('unlink', () => {
+        const b = String(path).replace(/^\.\//, '').replace(/^\/+/, '');
+        if (!iv.fs.hasOwnProperty(b)) throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + path + "'");
+        delete iv.fs[b];
+        if(iv.fsTouched && iv.fsTouched.hasOwnProperty(b)) delete iv.fsTouched[b];
+        if(iv.fsmt && iv.fsmt.hasOwnProperty(b)) delete iv.fsmt[b];
+        if(!iv.fsDeleted) iv.fsDeleted = [];
+        if(iv.fsDeleted.indexOf(b) < 0) iv.fsDeleted.push(b);
+        return null;
+      });
       this.__truediv__ = new PyNative('__truediv__', (args) => new PathObj(path + '/' + pyStr(args[0])));
       this.__str__ = new PyNative('__str__', () => path);
     }

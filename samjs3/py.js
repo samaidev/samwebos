@@ -1627,6 +1627,9 @@ class Interp {
     // 上报宿主，否则文件库（会话工作目录）里那条还在，下一轮 buildFsMap 又把它
     // 预载回来 —— 用户看到的就是「删了不报错，文件还在」。
     this.fsDeleted = o.deletedShared ? o.deletedShared : [];
+    // [v1.21.99] 音频：Python 侧只发事件，真的播放在页面（wx.createInnerAudioContext）。
+    // 事件→页面→回写状态(musicState)，模型可 audio.status(id) 查，别靠猜。
+    this.__audio = o.audioShared ? o.audioShared : { events: [], seq: 0, states: {} };
     // [sznm] 步数预算（防 while True 卡死手机主线程；50M 步≈30-60s 上限）
     this.stepBudget = (o.stepBudget === undefined ? Infinity : o.stepBudget);
     this.steps = 0;
@@ -6626,8 +6629,24 @@ globalThis.__pyModules = {
             tubular: Math.max(8, Math.min(32, Math.floor(num(o.tubular, 20)))),
             wireframe: !!o.wireframe
           };
-          const sp = { t: 'inst', base: base, items: list, opacity: 1 };
-          const oid = oidOf(o); if(oid) sp.id = oid;
+          // [v1.21.100] 组对象带完整变换字段：渲染器按「组变换 × 单实例变换」合成。
+          // 旧版这里没有 pos/rot/scale，`g.move(pos=...)` 写得进去但没人读 → 整组
+          // 静默不动（用户实拍「instance 组的 move 被 3D 引擎忽略」）。
+          const sp = {
+            t: 'inst', base: base, items: list,
+            pos: vec(o.pos, [0, 0, 0]),
+            rot: vec(o.rot, [0, 0, 0]),
+            scale: vec(o.scale, [1, 1, 1]),
+            opacity: 1
+          };
+          // [v1.21.100] 组对象必须拿得到句柄：没传 id 时 pushObj 会退回 scene 本身，
+          // 于是 g.move(pos=...) 变成 scene.move() → 报「move() 需要 id」，整组永远动不了。
+          const oid = oidOf(o);
+          if(oid) sp.id = oid;
+          else {
+            scene.__instSeq = (scene.__instSeq || 0) + 1;
+            sp.id = 'inst#' + scene.__instSeq;
+          }
           return pushObj(sp);
         });
 
@@ -6849,6 +6868,72 @@ globalThis.__pyModules = {
   // 定位：gui 解决「这一次能画界面」，liveapp 解决「下次还能一键打开、还能钉到九宫格」。
   // 全部是端内事件：Py 只登记意图（open/add/del/...），页面据此操作 UI/清单，
   // 没有网络请求、没有服务端渲染、脚本本体一直在小程序工作区里。
+  // ── [v1.21.99] audio：端内音频播放（小程序唯一可靠的出声通道是 InnerAudioContext）──
+  // 沙箱本身没有声卡，也没有后台线程：Python 只能「请页面播」，所以是事件式 API。
+  // 状态（playing/paused/ended/error、current/duration）由页面回写，模型可查。
+  audio(iv){
+    const m = new PyModule('audio');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const root = () => {
+      if(!iv.__audio) iv.__audio = { events: [], seq: 0, states: {} };
+      return iv.__audio;
+    };
+    const txt = (v) => (v === null || v === undefined) ? '' : (typeof v === 'string' ? v : String(v));
+    const numd = (v, d) => {
+      if(v === undefined || v === null) return d;
+      const x = Number(pyToNum(v));
+      return isFinite(x) ? x : d;
+    };
+    const truthy = (v) => !!(v === true || v === 1 || txt(v) === 'True' || txt(v) === 'true');
+    const fire = (action, id, extra) => {
+      const r = root();
+      const ev = Object.assign({ seq: ++r.seq, action: action, id: id }, extra || {});
+      r.events.push(ev);
+      if(r.events.length > 40) r.events.splice(0, r.events.length - 40);
+      if(id){
+        if(!r.states[id]) r.states[id] = { state: 'pending', current: 0, duration: 0, error: '', src: '' };
+        r.states[id].updateAt = Date.now();
+      }
+      return ev;
+    };
+    // 播：src 可以是工作区相对路径（'out.wav'）、文件库路径、http(s)、wxfile://
+    N('play', (a, kw) => {
+      const src = txt(a[0]);
+      if(!src) throw new PyErr('ValueError', 'audio.play(src)：需要工作区文件路径或 http(s) 地址');
+      const k = kw || {};
+      const id = 'au#' + (root().seq + 1);
+      const vol = numd(k.volume !== undefined ? k.volume : a[1], 1);
+      const lp = truthy(k.loop !== undefined ? k.loop : a[2]);
+      fire('play', id, { src: src, volume: Math.max(0, Math.min(1, vol)), loop: lp });
+      root().states[id].src = src;
+      return id;
+    });
+    // 停：给 id 停一个，不给就全停
+    N('stop', (a) => {
+      const id = a.length ? txt(a[0]) : '';
+      if(id) fire('stop', id, {}); else fire('stop_all', '', {});
+      return null;
+    });
+    N('pause', (a) => { const id = txt(a[0]); if(!id) throw new PyErr('ValueError', 'audio.pause(id)'); fire('pause', id, {}); return null; });
+    N('resume', (a) => { const id = txt(a[0]); if(!id) throw new PyErr('ValueError', 'audio.resume(id)'); fire('resume', id, {}); return null; });
+    N('seek', (a) => { const id = txt(a[0]); if(!id) throw new PyErr('ValueError', 'audio.seek(id, 秒)'); fire('seek', id, { at: Math.max(0, numd(a[1], 0)) }); return null; });
+    N('volume', (a) => { const id = txt(a[0]); if(!id) throw new PyErr('ValueError', 'audio.volume(id, 0~1)'); fire('volume', id, { volume: Math.max(0, Math.min(1, numd(a[1], 1))) }); return null; });
+    // 状态：页面回写后这里读（同步返回快照，不阻塞）
+    N('status', (a) => {
+      const id = txt(a[0]);
+      const st = root().states[id] || { state: 'unknown', current: 0, duration: 0, error: '', src: '' };
+      return { __pyobj__: true, id: id, state: st.state || 'unknown', current: st.current || 0,
+        duration: st.duration || 0, error: st.error || '', src: st.src || '',
+        playing: (st.state || '') === 'playing' };
+    });
+    // 正在播的 id 列表（做播放器时省事）
+    N('playing', () => {
+      const r = root(), out = [];
+      for(const k2 of Object.keys(r.states)) if((r.states[k2].state || '') === 'playing') out.push(k2);
+      return out;
+    });
+    return m;
+  },
   liveapp(iv){
     const m = new PyModule('liveapp');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
@@ -10307,11 +10392,16 @@ globalThis.__pyModules = {
         out = out.concat(packValue(fmt, a[1 + fi], fi));
         fi++;
       }
-      return String.fromCharCode.apply(null, out);
+      // [v1.21.99] 返回真 bytes：CPython 的 struct.pack 就是 bytes。
+      // 旧版返回 latin1 字符串，`b'' + struct.pack(...)` 直接 TypeError
+      // （合成 WAV 的第一帧就炸），zipfile.writestr 等入口已兼容两种形态。
+      return new PyBytes(out);
     });
     N('unpack', (a) => {
       const fmt = pyStr(a[0]);
-      const data = pyStr(a[1]);
+      const data = (a[1] && a[1].__pybytes)
+        ? String.fromCharCode.apply(null, a[1].b)
+        : pyStr(a[1]);
       const le = fmt.includes('<') || fmt.includes('!');
       const fmtChars = fmt.replace(/[<>=!]/g, '');
       const result = [];
@@ -10360,6 +10450,144 @@ globalThis.__pyModules = {
       }
       return size;
     });
+    return m;
+  },
+  // ── [v1.21.99] wave：PCM WAV 读写（纯 JS，不依赖音频库）──
+  // 有了它 + struct 就能在端内合成音频（正弦/和弦/节拍）→ 写成 .wav → audio.play 出声。
+  // 帧数据按 latin1 字符串存（每字符=1 字节），与 zipfile 的二进制约定一致。
+  wave(iv){
+    const m = new PyModule('wave');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const txt = (v) => (v === null || v === undefined) ? '' : (typeof v === 'string' ? v : String(v));
+    const u16 = (s, i) => (s.charCodeAt(i) & 0xFF) | ((s.charCodeAt(i + 1) & 0xFF) << 8);
+    const u32 = (s, i) => (s.charCodeAt(i) & 0xFF) | ((s.charCodeAt(i + 1) & 0xFF) << 8) |
+      ((s.charCodeAt(i + 2) & 0xFF) << 16) | ((s.charCodeAt(i + 3) & 0xFF) << 24);
+    const p16 = (v) => String.fromCharCode(v & 0xFF, (v >> 8) & 0xFF);
+    const p32 = (v) => String.fromCharCode(v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF);
+    // PyBytes 内部是字节数组，必须按 latin1 逐字节还原（不能 String(array)——会变成
+    // "1,2,3" 逗号串，一帧数据能膨胀三倍，读回帧数完全不对）
+    const bytesToLatin1 = (arr) => {
+      if(!arr || !arr.length) return '';
+      let out = '';
+      const CH = 8192;
+      for(let i = 0; i < arr.length; i += CH){
+        out += String.fromCharCode.apply(null, arr.slice(i, i + CH));
+      }
+      return out;
+    };
+    const asBytes = (v) => {
+      if(v === null || v === undefined) return '';
+      if(v && v.__pybytes) return bytesToLatin1(v.b);
+      return txt(v);
+    };
+
+    // 读：解析 RIFF 头，跳过未知 chunk 找到 fmt/data
+    function WaveRead(path, raw) {
+      this.__pyobj__ = true;
+      this.path = path;
+      this.raw = raw;
+      this.pos = 0;
+      if(raw.slice(0, 4) !== 'RIFF' || raw.slice(8, 12) !== 'WAVE')
+        throw new PyErr('wave.Error', 'file does not start with RIFF id: ' + path);
+      let i = 12, fmt = null, dataOff = -1, dataLen = 0;
+      while(i + 8 <= raw.length){
+        const id = raw.slice(i, i + 4), sz = u32(raw, i + 4);
+        if(id === 'fmt ') fmt = { ch: u16(raw, i + 10), sr: u32(raw, i + 12), sw: Math.max(1, u16(raw, i + 22) >> 3) };
+        else if(id === 'data'){ dataOff = i + 8; dataLen = Math.min(sz, raw.length - dataOff); break; }
+        i += 8 + sz + (sz & 1);
+      }
+      if(!fmt) throw new PyErr('wave.Error', 'fmt chunk not found: ' + path);
+      if(dataOff < 0) throw new PyErr('wave.Error', 'data chunk not found: ' + path);
+      this.ch = fmt.ch || 1;
+      this.sw = fmt.sw || 2;
+      this.sr = fmt.sr || 8000;
+      this.dataOff = dataOff;
+      this.dataLen = dataLen;
+      this.blockAlign = this.ch * this.sw;
+      this.nframes = Math.floor(dataLen / Math.max(1, this.blockAlign));
+      const self = this;
+      this.getnchannels = new PyNative('getnchannels', () => self.ch);
+      this.getsampwidth = new PyNative('getsampwidth', () => self.sw);
+      this.getframerate = new PyNative('getframerate', () => self.sr);
+      this.getnframes = new PyNative('getnframes', () => self.nframes);
+      this.getcomptype = new PyNative('getcomptype', () => 'NONE');
+      this.getcompname = new PyNative('getcompname', () => 'not compressed');
+      this.getparams = new PyNative('getparams', () => new Tup([self.ch, self.sw, self.sr, self.nframes, 'NONE', 'not compressed']));
+      this.readframes = new PyNative('readframes', (a) => {
+        const want = Math.max(0, Number(pyToNum(a[0] === undefined ? -1 : a[0])));
+        const n = (want < 0 ? self.nframes - self.pos : Math.min(want, self.nframes - self.pos));
+        if(n <= 0) return '';
+        const from = self.dataOff + self.pos * self.blockAlign;
+        const to = from + n * self.blockAlign;
+        self.pos += n;
+        return self.raw.slice(from, to);
+      });
+      this.tell = new PyNative('tell', () => self.pos);
+      this.setpos = new PyNative('setpos', (a) => {
+        const p = Math.max(0, Math.min(self.nframes, Math.floor(Number(pyToNum(a[0])))));
+        self.pos = p; return null;
+      });
+      this.rewind = new PyNative('rewind', () => { self.pos = 0; return null; });
+      this.close = new PyNative('close', () => null);
+      this.__enter__ = new PyNative('__enter__', () => self);
+      this.__exit__ = new PyNative('__exit__', () => null);
+    }
+
+    // 写：先攒帧，close 时补 44 字节标准头；标记 __binPaths 让落库走 latin1→base64
+    function WaveWrite(path) {
+      this.__pyobj__ = true;
+      this.path = path;
+      this.ch = 1; this.sw = 2; this.sr = 8000;
+      this.frames = [];
+      this.closed = false;
+      const self = this;
+      const set = (name, key) => new PyNative(name, (a) => {
+        if(self.frames.length) throw new PyErr('wave.Error', name + ' 必须在 writeframes 之前调用');
+        self[key] = Math.max(1, Math.floor(Number(pyToNum(a[0]))));
+        return null;
+      });
+      this.setnchannels = set('setnchannels', 'ch');
+      this.setsampwidth = set('setsampwidth', 'sw');
+      this.setframerate = set('setframerate', 'sr');
+      const append = (a) => { self.frames.push(asBytes(a[0])); return null; };
+      this.writeframesraw = new PyNative('writeframesraw', append);
+      this.writeframes = new PyNative('writeframes', append);
+      this.tell = new PyNative('tell', () => {
+        let n = 0;
+        for(const f of self.frames) n += f.length;
+        return Math.floor(n / Math.max(1, self.ch * self.sw));
+      });
+      this.close = new PyNative('close', () => {
+        if(self.closed) return null;
+        self.closed = true;
+        const data = self.frames.join('');
+        const dataLen = data.length;
+        const byteRate = self.sr * self.ch * self.sw;
+        const hdr = 'RIFF' + p32(36 + dataLen) + 'WAVE' + 'fmt ' + p32(16) + p16(1) +
+          p16(self.ch) + p32(self.sr) + p32(byteRate) + p16(self.ch * self.sw) +
+          p16(self.sw * 8) + 'data' + p32(dataLen);
+        iv.fs[self.path] = hdr + data;
+        if(!iv.__binPaths) iv.__binPaths = {};
+        iv.__binPaths[self.path] = 1;   // 二进制：落库按 latin1→base64
+        if(iv.fsTouched){ iv.fsTouched[self.path] = iv.fs[self.path]; }
+        return null;
+      });
+      this.__enter__ = new PyNative('__enter__', () => self);
+      this.__exit__ = new PyNative('__exit__', () => { try { self.close.fn([]); } catch (e) { /* 忽略 */ } return null; });
+    }
+
+    N('open', (a) => {
+      const path = txt(a[0]);
+      const mode = a.length > 1 ? txt(a[1]) : 'rb';
+      if(!path) throw new PyErr('ValueError', 'wave.open(path, mode)');
+      if(mode.indexOf('w') >= 0){
+        if(!iv.fs) iv.fs = {};
+        return new WaveWrite(path);
+      }
+      if(iv.fs[path] === undefined) throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + path + "'");
+      return new WaveRead(path, String(iv.fs[path]));
+    });
+    N('openfp', (a) => m.ns.get('open').fn(a, {}));
     return m;
   },
   shutil(iv){

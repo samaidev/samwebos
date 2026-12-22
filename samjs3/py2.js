@@ -481,6 +481,9 @@ class Interp {
     // 上报宿主，否则文件库（会话工作目录）里那条还在，下一轮 buildFsMap 又把它
     // 预载回来 —— 用户看到的就是「删了不报错，文件还在」。
     this.fsDeleted = o.deletedShared ? o.deletedShared : [];
+    // [v1.21.99] 音频：Python 侧只发事件，真的播放在页面（wx.createInnerAudioContext）。
+    // 事件→页面→回写状态(musicState)，模型可 audio.status(id) 查，别靠猜。
+    this.__audio = o.audioShared ? o.audioShared : { events: [], seq: 0, states: {} };
     // [sznm] 步数预算（防 while True 卡死手机主线程；50M 步≈30-60s 上限）
     this.stepBudget = (o.stepBudget === undefined ? 50000000 : o.stepBudget);
     this.steps = 0;

@@ -559,7 +559,9 @@ class Interp {
     // [v1.21.58] 保存源码行表（traceback 回显用）
     // [v1.21.78] srcName：traceback 里的文件名（此前一律 <string>，跑
     // liveapp 脚本报错时看不出是哪个文件、行号也对不上源文件）
-    this.srcName = srcName || this.srcName || '<string>';
+    // [v1.21.89] 不继承上一次的 srcName：python_exec 报错时曾显示成上一次
+    // liveapp 的文件名（File "apps/racer3d/main.py", line 8），把人引到无关代码。
+    this.srcName = srcName || '<python_exec>';
     this.srcLines = String(code == null ? '' : code).split('\n');
     this.curLine = 0;
     this.tb.length = 0;

@@ -1948,7 +1948,9 @@ globalThis.__pyModules = {
         return '#' + t.id + ' ' + t.name + (t.repeat ? (' 每' + (t.interval / 1000) + 's')
           : ' 一次性') + (eta === null ? '' : (' 下次' + eta + 's后')) +
           ' 已跑' + t.runs + '次' + (t.errors ? (' 异常' + t.errors + '次') : '') +
-          (t.dead ? ' [已停用]' : '');
+          (t.dead ? (' [已停用：' + (t.deadReason || '未知原因') + ']') : '') +
+          // [v1.21.89] 最近一次错误摘要：不用再猜「为什么不跑了」
+          (t.lastError ? (' 最近错误：' + String(t.lastError).slice(0, 160)) : '');
       });
     });
     N('logs', (a) => {
@@ -2242,6 +2244,57 @@ globalThis.__pyModules = {
           return s ? s.slice(0, 32) : def;
         };
         const oidOf = (o) => (o && o.id !== undefined && o.id !== null && o.id !== '') ? txt(o.id).slice(0, 64) : '';
+        // [v1.21.89] 参数白名单：未知 kwarg 直接报错（此前静默吞掉，
+        // 例如 camera(pos=..., look={...}) 里的 look 被丢，target 仍是 [0,0,0]，
+        // 表现为"相机怎么设都不动"——查两轮才发现，宁可报错不要静默）。
+        const AL = {
+          scene: ['h', 'height', 'w', 'width', 'bg', 'orbit', 'grid', 'axes', 'fog', 'camera', 'objects', 'lights'],
+          box: ['pos', 'size', 'color', 'rot', 'wireframe', 'opacity', 'scale', 'id'],
+          sphere: ['pos', 'r', 'radius', 'color', 'segments', 'wireframe', 'opacity', 'scale', 'rot', 'id'],
+          cylinder: ['pos', 'r', 'radius', 'r_top', 'h', 'height', 'color', 'segments', 'wireframe', 'opacity', 'scale', 'rot', 'id'],
+          cone: ['pos', 'r', 'radius', 'h', 'height', 'color', 'segments', 'wireframe', 'opacity', 'scale', 'rot', 'id'],
+          torus: ['pos', 'r', 'radius', 'tube', 'color', 'segments', 'tubular', 'rot', 'wireframe', 'opacity', 'scale', 'id'],
+          plane: ['pos', 'size', 'color', 'rot', 'wireframe', 'opacity', 'scale', 'id'],
+          line: ['points', 'color', 'closed', 'id'],
+          points: ['points', 'color', 'size', 'id'],
+          mesh: ['vertices', 'faces', 'color', 'pos', 'rot', 'scale', 'wireframe', 'opacity', 'id'],
+          camera: ['pos', 'target', 'fov'],
+          light: ['kind', 'color', 'intensity', 'pos'],
+          fog: ['color', 'near', 'far'],
+          move: ['id', 'pos', 'rot', 'scale', 'color', 'opacity']
+        };
+        const TYPO = {
+          look: 'target', lookat: 'target', look_at: 'target', targetPos: 'target', focus: 'target',
+          positions: 'points', pts: 'points', points_list: 'points',
+          colour: 'color', fill: 'color',
+          heights: 'h', height: 'h',
+          radius: 'r', rad: 'r',
+          rotation: 'rot', rotate: 'rot',
+          transparent: 'opacity', alpha: 'opacity',
+          zoom: 'fov',
+          wire: 'wireframe',
+          scale3: 'scale',
+          face: 'faces', vertex: 'vertices', verts: 'vertices'
+        };
+        const chk = (o, allow, fname) => {
+          if(!o) return;
+          const bad = [];
+          for(const kk in o){
+            if(!Object.prototype.hasOwnProperty.call(o, kk)) continue;
+            if(allow.indexOf(kk) < 0) bad.push(kk);
+          }
+          if(!bad.length) return;
+          const detail = bad.map(function(b){
+            const alt = TYPO[b] || TYPO[String(b).toLowerCase()];
+            return alt ? (b + '（是想用 ' + alt + ' 吗？）') : b;
+          }).join('、');
+          throw new PyErr('TypeError', fname + '() 不支持参数 ' + detail
+            + '；可用参数：' + allow.join('/'));
+        };
+        const warn = (msg) => {
+          if(!scene.warnings) scene.warnings = [];
+          if(scene.warnings.length < 20 && scene.warnings.indexOf(msg) < 0) scene.warnings.push(msg);
+        };
         const dKey = (kk) => (typeof kk === 'string' && kk.indexOf('s:') === 0) ? kk.slice(2) : txt(kk);
         const dVal = (kk, vv) => {
           const nm = dKey(kk);
@@ -2271,7 +2324,8 @@ globalThis.__pyModules = {
           camera: { pos: [5, 4, 6], target: [0, 0, 0], fov: 45 },
           camVer: 0,
           lights: [],
-          objects: []
+          objects: [],
+          warnings: []
         };
         const setFog = (color, near, far) => {
           if(color === false || color === null){ scene.fog = null; return sObj; }
@@ -2286,15 +2340,74 @@ globalThis.__pyModules = {
           }
           return -1;
         };
+        // [v1.21.89] 对象句柄：s.box(id="car", ...) 返回句柄而不是 scene，
+        // 于是 car.move(...) / car.remove() / car.color = "#f00" 都能用，
+        // 不必每帧 clear() 重建整棵树。句柄同时转发 scene 的全部图元方法，
+        // 老写法 s.box(id="a").sphere(...) 保持可用（向后兼容）。
         const pushObj = (spec) => {
           if(spec.id){
             const ei = findObjIdx(spec.id);
-            if(ei >= 0){ scene.objects[ei] = spec; return sObj; }
+            if(ei >= 0){ scene.objects[ei] = spec; return handleOf(spec.id); }
           }
           if(scene.objects.length >= MAX_OBJ) return sObj;
           scene.objects.push(spec);
-          return sObj;
+          return handleOf(spec && spec.id ? spec.id : '');
         };
+        function handleOf(idStr){ return idStr ? mkHandle(idStr) : sObj; }
+        function mkHandle(idStr){
+          const h = { __pyobj__: true, __guiscene3d__: sid, __objId: idStr, id: idStr };
+          h.__dir__ = new PyNative('__dir__', () => [
+            'id', 'pos', 'rot', 'scale', 'color', 'opacity', 'move', 'set', 'remove',
+            'box', 'sphere', 'cylinder', 'cone', 'torus', 'plane', 'line', 'points', 'mesh',
+            'light', 'camera', 'fog', 'clear'
+          ]);
+          const cur = () => { const i = findObjIdx(idStr); return i < 0 ? null : scene.objects[i]; };
+          const apply = (o, aa, fnName) => {
+            const t = cur();
+            if(!t) throw new PyErr('ValueError', fnName + '(): id="' + idStr + '" 已不在场景里（可能已被 remove）');
+            const p = o.pos !== undefined ? o.pos : aa[0];
+            const r = o.rot !== undefined ? o.rot : aa[1];
+            if(p !== undefined) t.pos = vec(p, t.pos || [0, 0, 0]);
+            if(r !== undefined) t.rot = vec(r, t.rot || [0, 0, 0]);
+            if(o.scale !== undefined) t.scale = vec(o.scale, t.scale || [1, 1, 1]);
+            if(o.color !== undefined) t.color = col(o.color, t.color || '#4f8cff');
+            if(o.opacity !== undefined) t.opacity = Math.max(0, Math.min(1, num(o.opacity, 1)));
+            if(o.visible !== undefined) t.visible = !!o.visible;
+            return h;
+          };
+          h.move = new PyNative('move', (aa, kw2) => apply(kw2 || {}, aa, 'move'));
+          h.set = new PyNative('set', (aa, kw2) => apply(kw2 || {}, aa, 'set'));
+          h.remove = new PyNative('remove', () => {
+            const i = findObjIdx(idStr);
+            if(i >= 0) scene.objects.splice(i, 1);
+            return h;
+          });
+          const ro = (nm, get, set) => Object.defineProperty(h, nm, {
+            get: get, set: set, enumerable: true, configurable: true
+          });
+          ro('pos',
+            () => { const t = cur(); return t ? (t.pos || [0, 0, 0]).slice() : [0, 0, 0]; },
+            (v) => { const t = cur(); if(t) t.pos = vec(v, t.pos || [0, 0, 0]); });
+          ro('rot',
+            () => { const t = cur(); return t ? (t.rot || [0, 0, 0]).slice() : [0, 0, 0]; },
+            (v) => { const t = cur(); if(t) t.rot = vec(v, t.rot || [0, 0, 0]); });
+          ro('scale',
+            () => { const t = cur(); return t ? (t.scale || [1, 1, 1]).slice() : [1, 1, 1]; },
+            (v) => { const t = cur(); if(t) t.scale = vec(v, t.scale || [1, 1, 1]); });
+          ro('color',
+            () => { const t = cur(); return t ? String(t.color || '') : ''; },
+            (v) => { const t = cur(); if(t) t.color = col(v, t.color || '#4f8cff'); });
+          ro('opacity',
+            () => { const t = cur(); return t ? Number(t.opacity === undefined ? 1 : t.opacity) : 1; },
+            (v) => { const t = cur(); if(t) t.opacity = Math.max(0, Math.min(1, num(v, 1))); });
+          // 转发 scene 的图元方法，保持链式写法兼容
+          for(const kk in sObj){
+            if(kk.slice(0, 2) === '__') continue;
+            if(kk in h) continue;
+            h[kk] = sObj[kk];
+          }
+          return h;
+        }
         const setCam = (pos, target, fov) => {
           if(pos !== undefined) scene.camera.pos = vec(pos, scene.camera.pos);
           if(target !== undefined) scene.camera.target = vec(target, scene.camera.target);
@@ -2304,8 +2417,14 @@ globalThis.__pyModules = {
         };
         const addLight = (kind, color, intensity, pos) => {
           if(scene.lights.length >= MAX_LIGHTS) return sObj;
+          const kd = (txt(kind) || 'directional').toLowerCase();
+          // [v1.21.89] 渲染器目前只认 key/fill 两盏方向光：point/spot 会被
+          // 当成方向光用（位置被忽略），静默照做会让人以为点光源生效了。
+          if(kd !== 'directional' && kd !== 'ambient'){
+            warn('light(kind="' + kd + '") 暫未实现，已按 directional 处理（只有 ambient/directional 生效）');
+          }
           scene.lights.push({
-            kind: (txt(kind) || 'directional').toLowerCase(),
+            kind: kd,
             color: col(color, '#ffffff'),
             intensity: Math.max(0, Math.min(10, num(intensity, 1))),
             pos: vec(pos, [5, 8, 5])
@@ -2325,6 +2444,7 @@ globalThis.__pyModules = {
         const sObj = { __pyobj__: true, __guiscene3d__: sid, id: sid };
         sObj.box = new PyNative('box', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.box, 'box');
           const sp = {
             t: 'box',
             pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
@@ -2340,6 +2460,7 @@ globalThis.__pyModules = {
         });
         sObj.sphere = new PyNative('sphere', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.sphere, 'sphere');
           const sp = {
             t: 'sphere',
             pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
@@ -2356,6 +2477,7 @@ globalThis.__pyModules = {
         });
         sObj.cylinder = new PyNative('cylinder', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.cylinder, 'cylinder');
           const rb = Math.max(0.01, num(o.r !== undefined ? o.r : (o.radius !== undefined ? o.radius : aa[1]), 0.5));
           const rt = o.r_top !== undefined ? Math.max(0, num(o.r_top, rb)) : rb;
           const sp = {
@@ -2376,6 +2498,7 @@ globalThis.__pyModules = {
         });
         sObj.cone = new PyNative('cone', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.cone, 'cone');
           const sp = {
             t: 'cone',
             pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
@@ -2393,6 +2516,7 @@ globalThis.__pyModules = {
         });
         sObj.torus = new PyNative('torus', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.torus, 'torus');
           const sp = {
             t: 'torus',
             pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
@@ -2411,6 +2535,7 @@ globalThis.__pyModules = {
         });
         sObj.plane = new PyNative('plane', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.plane, 'plane');
           const sp = {
             t: 'plane',
             pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
@@ -2426,6 +2551,7 @@ globalThis.__pyModules = {
         });
         sObj.line = new PyNative('line', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.line, 'line');
           const pts = ptsOf(o.points !== undefined ? o.points : aa[0], MAX_PTS);
           if(pts.length < 2) throw new PyErr('ValueError', 'line() 至少需要 2 个点 [[x,y,z], ...]');
           const sp = {
@@ -2439,6 +2565,7 @@ globalThis.__pyModules = {
         });
         sObj.points = new PyNative('points', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.points, 'points');
           const pts = ptsOf(o.points !== undefined ? o.points : aa[0], MAX_PTS);
           if(!pts.length) throw new PyErr('ValueError', 'points() 点集为空');
           const sp = {
@@ -2452,6 +2579,7 @@ globalThis.__pyModules = {
         });
         sObj.mesh = new PyNative('mesh', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.mesh, 'mesh');
           const verts = ptsOf(o.vertices !== undefined ? o.vertices : aa[0], MAX_VERTS);
           const rawFaces = asArr(o.faces !== undefined ? o.faces : aa[1]) || [];
           const faces = [];
@@ -2480,10 +2608,15 @@ globalThis.__pyModules = {
         });
         sObj.move = new PyNative('move', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.move, 'move');
           const idStr = txt(o.id !== undefined ? o.id : aa[0]).slice(0, 64);
-          if(!idStr) return sObj;
+          if(!idStr) throw new PyErr('TypeError', 'move() 需要 id：先 s.box(id="car", ...) 再 s.move("car", pos=[...])');
           const idx = findObjIdx(idStr);
-          if(idx < 0) return sObj;
+          if(idx < 0){
+            const known = scene.objects.map(function(x){ return x.id; }).filter(Boolean).slice(0, 10);
+            throw new PyErr('ValueError', 'move() 找不到 id="' + idStr + '"'
+              + (known.length ? ('；当前可用 id：' + known.join(', ')) : '（场景里还没有带 id 的对象）'));
+          }
           const target = scene.objects[idx];
           const p = o.pos !== undefined ? o.pos : aa[1];
           const r = o.rot !== undefined ? o.rot : aa[2];
@@ -2497,11 +2630,17 @@ globalThis.__pyModules = {
         sObj.remove = new PyNative('remove', (aa) => {
           const idStr = txt(aa[0]).slice(0, 64);
           const idx = findObjIdx(idStr);
-          if(idx >= 0) scene.objects.splice(idx, 1);
+          if(idx < 0){
+            const known = scene.objects.map(function(x){ return x.id; }).filter(Boolean).slice(0, 10);
+            throw new PyErr('ValueError', 'remove() 找不到 id="' + idStr + '"'
+              + (known.length ? ('；当前可用 id：' + known.join(', ')) : '（场景里还没有带 id 的对象）'));
+          }
+          scene.objects.splice(idx, 1);
           return sObj;
         });
         sObj.fog = new PyNative('fog', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.fog, 'fog');
           return setFog(
             o.color !== undefined ? o.color : aa[0],
             o.near !== undefined ? o.near : aa[1],
@@ -2510,6 +2649,7 @@ globalThis.__pyModules = {
         });
         sObj.light = new PyNative('light', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.light, 'light');
           return addLight(
             o.kind !== undefined ? o.kind : aa[0],
             o.color !== undefined ? o.color : aa[1],
@@ -2519,6 +2659,7 @@ globalThis.__pyModules = {
         });
         sObj.camera = new PyNative('camera', (aa, kw2) => {
           const o = kw2 || {};
+          chk(o, AL.camera, 'camera');
           return setCam(
             o.pos !== undefined ? o.pos : aa[0],
             o.target !== undefined ? o.target : aa[1],
@@ -2549,6 +2690,7 @@ globalThis.__pyModules = {
             if(!raw || !raw.__pydict) continue;
             const o = dictToObj(raw);
             const t = (txt(o.t !== undefined ? o.t : o.type) || 'box').toLowerCase();
+            delete o.type; delete o.t;   // [v1.21.89] 声明式里 t/type 是图元类型键，别让白名单判它非法
             if(t === 'box') sObj.box.fn([], o);
             else if(t === 'sphere') sObj.sphere.fn([], o);
             else if(t === 'cylinder') sObj.cylinder.fn([], o);
@@ -2688,6 +2830,9 @@ globalThis.__pyModules = {
       put('seq', r.seq);
       put('error', r.statErr || '');
       put('shot', r.shot || '');
+      // [v1.21.89] 截图为什么失败 / png 存到哪了
+      put('shot_note', r.shotNote || '');
+      put('shot_path', r.shotPath || '');
       return d;
     });
     // 当前正在展示的 app url（没开则空串）
@@ -7149,7 +7294,9 @@ globalThis.Py = {
   },
   run(o){
     const interp = new globalThis.__pyInterp(o);
-    const r = interp.runTop(o.code, !!o.repl);
+    // [v1.21.89] filename 透传：此前入口把 opts.filename 丢掉，traceback 里
+    // 只能沿用上一次的 srcName（显示成别的文件）。
+    const r = interp.runTop(o.code, !!o.repl, o.filename || undefined);
     if(r.written && Object.keys(r.written).length) r.written = r.written;
     return r;
   },

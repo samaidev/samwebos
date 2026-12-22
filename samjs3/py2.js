@@ -454,7 +454,7 @@ class Interp {
     this.fs = o.fsShared ? o.fsShared : Object.assign({}, o.fs || {});
     this.fsTouched = o.touchedShared ? o.touchedShared : {};
     // [sznm] 步数预算（防 while True 卡死手机主线程；50M 步≈30-60s 上限）
-    this.stepBudget = (o.stepBudget === undefined ? Infinity : (o.stepBudget || Infinity));   // [samjs] 未指定=不限（浏览器/worker 侧不设上限） o.stepBudget);
+    this.stepBudget = (o.stepBudget === undefined ? Infinity : (o.stepBudget || Infinity));
     this.steps = 0;
     // [sznm] 宿主注入位：NeedNetSig 挂起信号类 + 本地模块加载器
     this.NeedNetSig = o.NeedNetSig || null;
@@ -582,6 +582,21 @@ class Interp {
       return {ok: false, code: 1, error: '  File "<string>", line ' + (e.line || 1) + '\nSyntaxError: ' + e.msg + '\n'};
     }
     if(e instanceof PyErr){
+      // [v1.21.71] SystemExit 不是错误：CPython 里它是「进程退出」，不打
+      // traceback，只给退出码。此前走通用分支 → 顶层返回
+      // {ok:false, error:"...SystemExit: 0"}，宿主只能把字符串当错误，
+      // 退出码得靠解析文本（用户实测踩到）。现在结构化返回 exitCode。
+      const tn0 = typeof e.type === 'string' ? e.type : (e.type && e.type.name) || 'Exception';
+      if(tn0 === 'SystemExit'){
+        const raw0 = String(e.msg == null ? '' : e.msg).trim();
+        let exitCode = 0;
+        if(raw0 !== ''){
+          exitCode = /^-?\d+$/.test(raw0) ? parseInt(raw0, 10)
+            : (e.val !== undefined && e.val !== null && typeof e.val === 'number' ? e.val : 1);
+        }
+        return {ok: false, code: exitCode, exitCode: exitCode, systemExit: true,
+          error: 'SystemExit: ' + (raw0 === '' ? '0' : raw0) + '\n', written: this.fsTouched};
+      }
       return {ok: false, code: 1, error: this.tbText(e), written: this.fsTouched};
     }
     // [v1.21.21] JS 运行时崩（非 Python 语义错误）：压栈出手机语义——

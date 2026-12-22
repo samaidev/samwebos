@@ -25,6 +25,20 @@ class PyErr {
   }
 }
 class BrkS { constructor(){ this.__brk = true; } }
+// [v1.21.71] SystemExit 统一构造：sys.exit()/exit()/quit() 共用一套归一
+// 规则——数字=退出码；None/无参=0；其它（字符串）=消息原样 + 退出码 1。
+// 此前统一走 pyToNum，sys.exit('done') 会先抛 TypeError，外层再也看不到
+// SystemExit（CPython 里这是合法写法，消息打到 stderr、退出码 1）。
+globalThis.__pyMkSystemExit = function mkSystemExit(args){
+  if(!args || !args.length){ const e = new PyErr('SystemExit', '0'); e.val = 0; return e; }
+  const v = args.length ? args[0] : null;
+  if(typeof v === 'number'){ const e = new PyErr('SystemExit', String(v)); e.val = v; return e; }
+  if(v === null || v === undefined || (v && (v.__none || v.__nonetype))){ const e = new PyErr('SystemExit', '0'); e.val = 0; return e; }
+  const e = new PyErr('SystemExit', typeof v === 'string' ? v : pyStr(v));
+  e.val = 1;
+  return e;
+}
+
 class CntS { constructor(){ this.__cnt = true; } }
 class RetS { constructor(v){ this.__ret = true; this.v = v; } }
 class StopIt { constructor(v){ this.__stopit = true; this.v = v === undefined ? null : v; } }

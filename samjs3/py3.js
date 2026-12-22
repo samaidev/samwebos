@@ -989,8 +989,9 @@ function installBuiltins(iv, env){
     if (env) for (const [k, v] of env.v) d.m.set(hashKey(k), [k, v]);
     return d;
   });
-  B('exit', (args) => { const c = args.length ? pyToNum(args[0]) : 0; const e = new PyErr('SystemExit', String(c)); e.val = c; throw e; });
-  B('quit', (args) => { const c = args.length ? pyToNum(args[0]) : 0; const e = new PyErr('SystemExit', String(c)); e.val = c; throw e; });
+  // [v1.21.71] exit()/quit() 与 sys.exit 同归一逻辑（见 mkSystemExit）
+  B('exit', (args) => { throw globalThis.__pyMkSystemExit(args); });
+  B('quit', (args) => { throw globalThis.__pyMkSystemExit(args); });
   B('bytes', (args) => {
     if(!args.length) return new PyBytes([]);
     const v = args[0];
@@ -3889,10 +3890,11 @@ globalThis.__pyModules = {
     m.ns.set('version_info', new Tup([3, 12, 0, 'final', 0]));
     m.ns.set('maxsize', 2147483647);
     m.ns.set('platform', 'samjs');
+    // [v1.21.71] 参数归一：数字→退出码；None/无参→0；其它（字符串等）
+    // →消息原样 + 退出码 1（CPython 语义）。此前 pyToNum('boom') 抛
+    // TypeError，sys.exit('msg') 直接崩成 TypeError 而非 SystemExit
     m.ns.set('exit', new PyNative('exit', (a) => {
-      const c = a.length ? pyToNum(a[0]) : 0;
-      const e = new PyErr('SystemExit', String(c));
-      e.val = c;
+      const e = globalThis.__pyMkSystemExit([a[0]]);
       throw e;
     }));
     // [v1.21.61] 真 sys.path（与解释器共享，append 后立即影响 import）

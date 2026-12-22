@@ -5649,6 +5649,42 @@ globalThis.__pyModules = {
     const mkDT = (d) => syncFields(new PyInstance(dtCls), d);
     const mkDate = (d) => syncFields(new PyInstance(dateCls), new Date(d.getFullYear(), d.getMonth(), d.getDate()));
     const SELF = (inst) => inst.attrs.get('_jsdate');
+    // [v1.21.72] tz-aware 支持：实例真值仍是 _jsdate，但带 tz 时把 _jsdate
+    // 平移成「目标时区的墙上时间」，本地 getter 直接给出年/月/日/时/分/秒，
+    // strftime/isoformat/__str__ 全部不用改。真瞬时另存 _epochms。
+    // 此前 fromtimestamp(0, timezone.utc) 得到本地 1970-01-01 08:00（第二参
+    // 被完全忽略），utcnow() 也返回本地墙钟，日志时间偏移 8 小时。
+    const localOffMin = () => -new Date().getTimezoneOffset();
+    const tzOffMin = (tz) => {
+      if(tz === null || tz === undefined) return null;
+      if(tz && tz.__tz) return Math.round(py2(tz.offset_sec) / 60);
+      return null;
+    };
+    const epochOf = (inst) => {
+      const em = inst.attrs.get('_epochms');
+      return (em === undefined || em === null) ? SELF(inst).getTime() : py2(em);
+    };
+    // 某瞬时在本机时区的实际偏移（分钟；1970 年吉隆坡是 +7:30，
+    // 不能拿「当前」偏移硬套——否则 fromtimestamp(0, utc) 差 30 分钟）
+    const histOffMin = (ms) => -new Date(ms).getTimezoneOffset();
+    const mkDTAt = (ms, offMin, aware) => {
+      const lo = localOffMin();
+      const off = (offMin === null || offMin === undefined) ? lo : offMin;
+      if(off === lo && !aware){
+        const inst0 = mkDT(new Date(ms));
+        inst0.attrs.set('_epochms', ms);
+        inst0.attrs.set('_tzoff', lo);
+        return inst0;
+      }
+      // 要让 _jsdate 的「本地字段」等于目标时区的墙上时间：解 t + histOff(t) = ms + off
+      let t = ms + (off - histOffMin(ms)) * 60000;
+      t = ms + (off - histOffMin(t)) * 60000;
+      const inst = mkDT(new Date(t));
+      inst.attrs.set('_epochms', ms);
+      inst.attrs.set('_tzoff', off);
+      if(aware) inst.attrs.set('_tzaware', true);
+      return inst;
+    };
     const isDT = (v) => v && v.__pyinst && (v.cls === dtCls || v.cls === dateCls);
     const isTD = (v) => v && v.__pyinst && v.cls === tdCls;
     const py2 = (v) => (v === null || v === undefined) ? 0 : (typeof v === 'boolean' ? (v ? 1 : 0) : (typeof v === 'number' ? v : Number(v) || 0));
@@ -5684,7 +5720,11 @@ globalThis.__pyModules = {
       return null;
     });
     dtCls.ns.set('__init__', dtInit);
-    dtCls.ns.set('now', new PyNative('now', () => mkDT(new Date())));
+    dtCls.ns.set('now', new PyNative('now', (a, kw) => {
+      const tz = (kw && kw.tz !== undefined) ? kw.tz : (a.length ? a[0] : null);
+      const off = tzOffMin(tz);
+      return mkDTAt(Date.now(), off, off !== null);
+    }));
     dtCls.ns.set('today', new PyNative('today', () => mkDT(new Date())));
     dtCls.ns.set('strptime', new PyNative('strptime', (a) => {
       const s = pyStr(a[0]), fmt = pyStr(a[1] !== undefined ? a[1] : '%Y-%m-%d %H:%M:%S');
@@ -5695,13 +5735,44 @@ globalThis.__pyModules = {
     dtCls.ns.set('strftime', new PyNative('strftime', (a) => fmtTime(pyStr(a[1] !== undefined ? a[1] : a[0]), SELF(a[0]))));
     dtCls.ns.set('isoformat', new PyNative('isoformat', (a) => {
       const d = SELF(a[0]);
-      return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+      const base = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+      // [v1.21.72] aware 实例带偏移后缀（CPython 语义）
+      const off = a[0].attrs.get('_tzoff');
+      if(a[0].attrs.get('_tzaware') === true && off !== undefined && off !== null){
+        const m = py2(off), sign = m >= 0 ? '+' : '-', am = Math.abs(m);
+        return base + sign + pad2(Math.floor(am / 60)) + ':' + pad2(am % 60);
+      }
+      return base;
     }));
-    dtCls.ns.set('timestamp', new PyNative('timestamp', (a) => Math.floor(SELF(a[0]).getTime() / 1000)));
+    dtCls.ns.set('timestamp', new PyNative('timestamp', (a) => {
+      const em = a[0].attrs.get('_epochms');
+      return (em === undefined || em === null) ? Math.floor(SELF(a[0]).getTime() / 1000) : Math.floor(py2(em) / 1000);
+    }));
     // [v1.21.55] 缺失：fromtimestamp / utcfromtimestamp / replace
-    dtCls.ns.set('fromtimestamp', new PyNative('fromtimestamp', (a) => mkDT(new Date(py2(a[0]) * 1000))));
-    dtCls.ns.set('utcfromtimestamp', new PyNative('utcfromtimestamp', (a) => mkDT(new Date(py2(a[0]) * 1000))));
-    dtCls.ns.set('utcnow', new PyNative('utcnow', () => mkDT(new Date())));
+    // [v1.21.72] 第二参 tz 生效：fromtimestamp(0, timezone.utc) → 1970-01-01 00:00
+    dtCls.ns.set('fromtimestamp', new PyNative('fromtimestamp', (a) => {
+      const tz = a.length > 1 ? a[1] : null;
+      const off = tzOffMin(tz);
+      return mkDTAt(py2(a[0]) * 1000, off, off !== null);
+    }));
+    dtCls.ns.set('utcfromtimestamp', new PyNative('utcfromtimestamp', (a) => mkDTAt(py2(a[0]) * 1000, 0, true)));
+    // [v1.21.72] utcnow() 真给 UTC（此前用本地 getter → 与 now() 无差别）
+    dtCls.ns.set('utcnow', new PyNative('utcnow', () => mkDTAt(Date.now(), 0, true)));
+    // [v1.21.72] astimezone：换时区不改瞬时，只换墙上时间
+    dtCls.ns.set('astimezone', new PyNative('astimezone', (a) => {
+      const self = a[0];
+      const tz = a.length > 1 ? a[1] : null;
+      const off = tzOffMin(tz);
+      return mkDTAt(epochOf(self), off === null ? localOffMin() : off, off !== null);
+    }));
+    dtCls.ns.set('utcoffset', new PyNative('utcoffset', (a) => {
+      const off = a[0].attrs.get('_tzoff');
+      return mkTDFromSec((off === undefined || off === null ? localOffMin() : py2(off)) * 60);
+    }));
+    dtCls.ns.set('tzinfo', new PyNative('tzinfo', (a) => {
+      const t = a[0].attrs.get('_tzinfo');
+      return t === undefined ? null : t;
+    }));
     dtCls.ns.set('replace', new PyNative('replace', (a, kw) => {
       const self = a[0], d = SELF(self);
       const g = (n, cur) => (kw && kw[n] !== undefined ? py2(kw[n]) : cur);
@@ -5723,18 +5794,23 @@ globalThis.__pyModules = {
     dtCls.ns.set('__add__', new PyNative('__add__', (a) => {
       const self = a[0], td = a[1];
       if(!isTD(td)) throw new PyErr('TypeError', "unsupported operand type(s) for +: 'datetime' and '" + typeName(td) + "'");
-      return mkDT(new Date(SELF(self).getTime() + tdSec(td) * 1000));
+      // [v1.21.72] 用真瞬时 + 保留原时区（mkDT 会丢掉 _tzoff/_epochms）
+      const off = self.attrs.get('_tzoff');
+      return mkDTAt(epochOf(self) + tdSec(td) * 1000, off === undefined ? null : off, self.attrs.get('_tzaware') === true);
     }));
     dtCls.ns.set('__sub__', new PyNative('__sub__', (a) => {
       const self = a[0], o = a[1];
-      if(isTD(o)) return mkDT(new Date(SELF(self).getTime() - tdSec(o) * 1000));
-      if(isDT(o)) return mkTDFromSec((SELF(self).getTime() - SELF(o).getTime()) / 1000);
+      if(isTD(o)) {
+        const off = self.attrs.get('_tzoff');
+        return mkDTAt(epochOf(self) - tdSec(o) * 1000, off === undefined ? null : off, self.attrs.get('_tzaware') === true);
+      }
+      if(isDT(o)) return mkTDFromSec((epochOf(self) - epochOf(o)) / 1000);
       throw new PyErr('TypeError', "unsupported operand type(s) for -: 'datetime' and '" + typeName(o) + "'");
     }));
     // 比较：datetime == datetime / < >（sorted/max 常用）
     const dtCmp = (self, o) => {
       if(!isDT(o)) return null;
-      const x = SELF(self).getTime(), y = SELF(o).getTime();
+      const x = epochOf(self), y = epochOf(o);   // [v1.21.72] 比真瞬时（跨时区可比）
       return x < y ? -1 : (x > y ? 1 : 0);
     };
     dtCls.ns.set('__eq__', new PyNative('__eq__', (a) => dtCmp(a[0], a[1]) === 0));

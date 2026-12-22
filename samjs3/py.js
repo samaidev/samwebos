@@ -5819,7 +5819,11 @@ globalThis.__pyModules = {
   gui(iv){
     const m = new PyModule('gui');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
-    const root = () => { if(!iv.__gui) iv.__gui = { seq: 0, wins: [], cbs: {} }; return iv.__gui; };
+    // [v1.21.93] dirty：Python 侧任何界面改动都自增一次。页面在 svc tick 后比对它，
+    // 变了才 setData 重绘——这是「3D 画面只在点击时刷新」的根因修复：
+    // 此前 tick 驱动改了场景却没人通知页面，只有用户点一下（走 guiEvent）才重绘。
+    const root = () => { if(!iv.__gui) iv.__gui = { seq: 0, wins: [], cbs: {}, dirty: 0 }; return iv.__gui; };
+    const bumpUI = () => { try { root().dirty = (root().dirty || 0) + 1; } catch(e){} };
     // [v1.21.91] 窗口名额 4→6；liveapp 浮层不占这里的名额（两套分池计数）
     const MAXW = 6, MAXI = 60;
     const txt = (v) => (v === null || v === undefined) ? '' : (typeof v === 'string' ? v : String(v));
@@ -5851,6 +5855,7 @@ globalThis.__pyModules = {
         if(!wv) throw new PyErr('RuntimeError', '窗口已关闭，无法再写入内容');
         if(wv.items.length >= MAXI) return null;
         wv.items.push(it);
+        bumpUI();
         return it;
       };
       const obj = { __pyobj__: true, __guiwin__: id, id: id };
@@ -6204,10 +6209,11 @@ globalThis.__pyModules = {
         const pushObj = (spec) => {
           if(spec.id){
             const ei = findObjIdx(spec.id);
-            if(ei >= 0){ scene.objects[ei] = spec; return handleOf(spec.id); }
+            if(ei >= 0){ scene.objects[ei] = spec; bumpUI(); return handleOf(spec.id); }
           }
           if(scene.objects.length >= MAX_OBJ) return sObj;
           scene.objects.push(spec);
+          bumpUI();
           return handleOf(spec && spec.id ? spec.id : '');
         };
         function handleOf(idStr){ return idStr ? mkHandle(idStr) : sObj; }
@@ -6220,6 +6226,7 @@ globalThis.__pyModules = {
           ]);
           const cur = () => { const i = findObjIdx(idStr); return i < 0 ? null : scene.objects[i]; };
           const apply = (o, aa, fnName) => {
+            bumpUI();   // [v1.21.93] 场景数据变了 → 通知页面重绘
             const t = cur();
             if(!t) throw new PyErr('ValueError', fnName + '(): id="' + idStr + '" 已不在场景里（可能已被 remove）');
             const p = o.pos !== undefined ? o.pos : aa[0];
@@ -6527,6 +6534,7 @@ globalThis.__pyModules = {
               + (known.length ? ('；当前可用 id：' + known.join(', ')) : '（场景里还没有带 id 的对象）'));
           }
           scene.objects.splice(idx, 1);
+          bumpUI();
           return sObj;
         });
         sObj.fog = new PyNative('fog', (aa, kw2) => {
@@ -6740,6 +6748,7 @@ globalThis.__pyModules = {
         sObj.untween = new PyNative('untween', (aa) => {
           const idStr = txt(aa[0]).slice(0, 64);
           scene.tweens = (scene.tweens || []).filter(function(t){ return t.id !== idStr; });
+          bumpUI();
           return sObj;
         });
 
@@ -6751,6 +6760,7 @@ globalThis.__pyModules = {
             for(const ek in scene.ev) if(scene.ev[ek]) delete r2.cbs[scene.ev[ek]];
           }
           scene.ev = null;
+          bumpUI();
           return sObj;
         });
         if(k.fog !== undefined){

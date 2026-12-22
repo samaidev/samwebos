@@ -1701,8 +1701,11 @@ class Interp {
     }
   }
 
-  runTop(code, isReplBlock){
+  runTop(code, isReplBlock, srcName){
     // [v1.21.58] 保存源码行表（traceback 回显用）
+    // [v1.21.78] srcName：traceback 里的文件名（此前一律 <string>，跑
+    // liveapp 脚本报错时看不出是哪个文件、行号也对不上源文件）
+    this.srcName = srcName || this.srcName || '<string>';
     this.srcLines = String(code == null ? '' : code).split('\n');
     this.curLine = 0;
     this.tb.length = 0;
@@ -1713,7 +1716,7 @@ class Interp {
         // [v1.21.58] 语法错误也回显出错源码行
         const ln = e.line || 1;
         const stx = this.srcLineText(ln);
-        return {ok: false, code: 1, error: '  File "<string>", line ' + ln + '\n'
+        return {ok: false, code: 1, error: '  File "' + (this.srcName || '<string>') + '", line ' + ln + '\n'
           + (stx ? '    ' + stx + '\n' : '')
           + (e.msg.startsWith('invalid') || e.msg.startsWith('unindent') ? 'IndentationError: ' : 'SyntaxError: ') + e.msg + '\n'};
       }
@@ -1786,7 +1789,7 @@ class Interp {
     if(this.rethrow) throw e;
     if(e instanceof RetS) return {ok: true, code: 0, written: this.fsTouched};
     if(e instanceof LexErr){
-      return {ok: false, code: 1, error: '  File "<string>", line ' + (e.line || 1) + '\nSyntaxError: ' + e.msg + '\n'};
+      return {ok: false, code: 1, error: '  File "' + (this.srcName || '<string>') + '", line ' + (e.line || 1) + '\nSyntaxError: ' + e.msg + '\n'};
     }
     if(e instanceof PyErr){
       // [v1.21.71] SystemExit 不是错误：CPython 里它是「进程退出」，不打
@@ -2110,14 +2113,14 @@ class Interp {
     const n = this.tb.length;
     // 每个栈帧的 line = 该帧内“正在执行的那一行”：内层帧的调用点行号
     // （tb[i+1].line），最内层用 curLine；模块层用 tb[0].line
-    if(n > 0) frames.push({file: '<string>', func: '<module>', line: this.tb[0].line || 1});
+    if(n > 0) frames.push({file: this.srcName || '<string>', func: '<module>', line: this.tb[0].line || 1});
     for(let i = 0; i < n; i++){
       const fr = this.tb[i];
       const isTop = (i === n - 1);
-      frames.push({file: '<string>', func: fr.func || '<module>',
+      frames.push({file: this.srcName || '<string>', func: fr.func || '<module>',
                    line: isTop ? (this.curLine || fr.line || 1) : (this.tb[i + 1].line || fr.line || 1)});
     }
-    if(!frames.length) frames.push({file: '<string>', func: '<module>', line: this.curLine || 1});
+    if(!frames.length) frames.push({file: this.srcName || '<string>', func: '<module>', line: this.curLine || 1});
     e.tb = frames;
   }
 
@@ -5960,13 +5963,43 @@ globalThis.__pyModules = {
         push({ k: 'button', id: bid, label: txt(a[0]).slice(0, 40) || '执行', hasCb: !!r2.cbs[bid] });
         return bid;
       });
+      // [v1.21.78] 入参校验：此前 keyval({'a':1}) 静默渲染成空控件（用户靠
+      // snapshot 回读才发现）。现在 dict 直接吃，其它非法形态抛 TypeError。
       obj.keyval = new PyNative('keyval', (a) => {
-        const rows = (a[0] && a[0].__tup) ? a[0].a : (Array.isArray(a[0]) ? a[0] : []);
+        const src = a[0];
         const out = [];
-        for(let i = 0; i < rows.length && i < 30; i++){
-          const p = rows[i];
-          const pair = (p && p.__tup) ? p.a : (Array.isArray(p) ? p : [p, '']);
-          out.push([txt(pair[0]).slice(0, 40), txt(pair[1]).slice(0, 120)]);
+        const pushPair = (k, v) => {
+          if(out.length >= 30) return;
+          out.push([txt(k).slice(0, 40), txt(v).slice(0, 120)]);
+        };
+        if(src && src.__pydict){
+          for(const [hk, hv] of src.m){
+            const realK = (Array.isArray(hv) && hv.length === 2) ? hv[0] : hk;
+            const realV = (Array.isArray(hv) && hv.length === 2) ? hv[1] : hv;
+            pushPair(realK, realV);
+          }
+        } else {
+          const rows = (src && src.__tup) ? src.a : (Array.isArray(src) ? src : null);
+          if(!rows){
+            throw new PyErr('TypeError',
+              'keyval() 需要 dict 或 [(键, 值), ...] 序列，收到 ' +
+              (src === null || src === undefined ? 'None' : (typeof src)) +
+              '。例：w.keyval({"最高": "1.23", "涨幅": "+2%"})');
+          }
+          for(let i = 0; i < rows.length; i++){
+            const p2 = rows[i];
+            const pair = (p2 && p2.__tup) ? p2.a : (Array.isArray(p2) ? p2 : null);
+            if(!pair || pair.length < 2){
+              throw new PyErr('TypeError',
+                'keyval() 的第 ' + (i + 1) + ' 项不是 (键, 值) 二元组，收到 ' +
+                (pair ? '长度 ' + pair.length + ' 的序列' : '标量') +
+                '。整表可直接传 dict：w.keyval({"键": "值"})');
+            }
+            pushPair(pair[0], pair[1]);
+          }
+        }
+        if(!out.length){
+          throw new PyErr('ValueError', 'keyval() 收到的内容为空（dict/序列长度为 0），画不出控件');
         }
         push({ k: 'keyval', rows: out });
         return null;
@@ -6019,8 +6052,16 @@ globalThis.__pyModules = {
     const m = new PyModule('liveapp');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
     const root = () => {
-      if(!iv.__la) iv.__la = { events: [], seq: 0, cache: [], opened: '' };
-      return iv.__la;
+      if(!iv.__la) iv.__la = {
+        events: [], seq: 0, cache: [], opened: '', title: '',
+        state: 'idle', statErr: '', shot: '', updateAt: 0
+      };
+      const r0 = iv.__la;
+      if(r0.state === undefined) r0.state = 'idle';
+      if(r0.statErr === undefined) r0.statErr = '';
+      if(r0.shot === undefined) r0.shot = '';
+      if(r0.title === undefined) r0.title = '';
+      return r0;
     };
     const txt = (v) => (v === null || v === undefined) ? '' : (typeof v === 'string' ? v : String(v));
     const opt = (v) => { const s = txt(v); return s === 'None' ? '' : s; };
@@ -6029,19 +6070,33 @@ globalThis.__pyModules = {
       const ev = Object.assign({ seq: ++r.seq, action: action, url: txt(url) }, extra || {});
       r.events.push(ev);
       if(r.events.length > 30) r.events.splice(0, r.events.length - 30);
-      if(action === 'open') r.opened = ev.url;
-      if(action === 'close') r.opened = '';
-      return null;
+      // [v1.21.78] 状态机：页面消费事件后通过 liveappSetState 回写真实结果，
+      // 模型可随时 liveapp.status() 查——此前 open 返回 None、count() 恒 0，
+      // 断了三轮探测才知道「异步要等几秒」，中间误判成脚本执行失败。
+      if(action === 'open'){
+        r.opened = ev.url;
+        r.title = ev.title || '';
+        r.state = 'pending';
+        r.statErr = '';
+      }
+      if(action === 'close'){ r.opened = ''; r.state = 'idle'; }
+      if(action === 'refresh'){ r.state = 'pending'; r.statErr = ''; }
+      if(action === 'screen'){ r.shot = 'pending'; }
+      r.updateAt = Date.now();
+      return ev;
     };
 
     // 打开一个 app：url 可以是工作区脚本路径（如 "apps/stock.py"），也可以是 http(s) 网页
-    N('open', (a) => fire('open', a[0], { title: opt(a[1]) }));
+    // 返回句柄字符串 "la#<seq>"（配合 liveapp.status() 判定 pending/ready/error）
+    N('open', (a) => { const ev = fire('open', a[0], { title: opt(a[1]) }); return 'la#' + ev.seq; });
     // 关闭当前 liveapp 页面
     N('close', () => fire('close', ''));
     // 让页面重新执行脚本（相当于「重跑一次」）
     N('refresh', () => fire('refresh', ''));
-    // 请求页面截一张当前应用界面（页面返回后由端内保存）
-    N('screen', () => fire('screen', ''));
+    // 请求页面截一张当前应用界面。返回 True 表示「已请求」，是否成功要看
+    // liveapp.status()['shot']（ready / fail）——此前一律返回 None，
+    // 调用方无法判断到底有没有截成。
+    N('screen', () => { fire('screen', ''); return true; });
     // 最大化/还原（True/False；不传默认最大化）
     N('maximize', (a) => fire('maximize', '', { on: (a[0] === undefined || a[0] === null) ? true : !!a[0] }));
     // 用内置浏览器打开某个 url（只对 http(s) 有意义）
@@ -6055,6 +6110,23 @@ globalThis.__pyModules = {
     N('remove', (a) => fire('del', '', { id: txt(a[0]) }));
     N('unpin', (a) => fire('del', '', { id: txt(a[0]) }));
 
+    // 状态查询：{'state','url','title','count','seq','error','shot'}
+    //   state: idle（未展示）/ pending（已请求，页面尚未渲染完）/ ready（已渲染）/
+    //          error（脚本抛异常，error 里是带行号的 traceback）
+    //   shot : ''（没截过）/ pending / ready / fail
+    N('status', () => {
+      const r = root();
+      const d = new PyDict();
+      const put = (k, v) => d.m.set(hashKey(k), [k, v]);
+      put('state', r.state || 'idle');
+      put('url', r.opened || '');
+      put('title', r.title || '');
+      put('count', r.cache.length);
+      put('seq', r.seq);
+      put('error', r.statErr || '');
+      put('shot', r.shot || '');
+      return d;
+    });
     // 当前正在展示的 app url（没开则空串）
     N('current', () => root().opened);
     // 九宫格清单（页面注入的只读缓存）：[{'id','url','title','kind'}]
@@ -6064,9 +6136,12 @@ globalThis.__pyModules = {
     });
     N('count', () => root().cache.length);
 
-    m.ns.set('__doc__', '端内应用层：liveapp.open("apps/x.py", "标题") 把 gui 应用展示给用户；'
-      + 'liveapp.add(url) 钉到九宫格 / del(id) 移除 / refresh() 重跑 / screen() 截图 / '
-      + 'maximize(True) 全屏 / urlopen(url) 内置浏览器打开 / close() 关闭当前页面');
+    m.ns.set('__doc__', '端内应用层：liveapp.open("apps/x.py", "标题") 把 gui 应用展示给用户'
+      + '（返回句柄 "la#N"，渲染是异步的，用 liveapp.status() 查 state：'
+      + 'pending/ready/error，error 字段是带行号的 traceback）；'
+      + 'liveapp.add(url) 钉到九宫格 / del(id) 移除 / refresh() 重跑 / '
+      + 'screen() 请求截图（是否成功看 status()["shot"]）/ maximize(True) 全屏 / '
+      + 'urlopen(url) 内置浏览器打开 / close() 关闭当前页面');
     return m;
   },
 
@@ -6082,6 +6157,7 @@ globalThis.__pyModules = {
       if(iv.__inTask) return null;   // 任务内 sleep = 结束本次 tick（下次定时再跑）
       if(sec > 0.08) throw new PyErr('RuntimeError',
         'time.sleep(' + sec + 's) 会把小程序主线程卡死 ' + sec + ' 秒（同步执行，连界面都会冻住）。\n' +
+        '短等待（≤0.5 秒）用 time.sleep_ms(毫秒)。\n' +
         '要让逻辑「持续/周期性」跑起来，改用常驻任务：\n' +
         '    import svc\n' +
         '    def job(): ...\n' +
@@ -6090,6 +6166,24 @@ globalThis.__pyModules = {
         '任务里 print 的内容用 svc.logs() 取回；svc.list() 看任务状态。');
       const until = Date.now() + sec * 1000;
       while(Date.now() < until){}
+      return null;
+    });
+    // [v1.21.78] sleep_ms：受控短等待（≤500ms）。用户实测「想等异步结果只能
+    // svc.after 绕一圈」，因为 sleep 一超过 0.08s 就报错。给一条明确通道：
+    // 上限 500ms 防冻界面，超了直接报错（不做静默截断，免得以为等够了）。
+    N('sleep_ms', (a) => {
+      const ms = Math.max(0, Math.round(Number(pyToNum(a[0])) || 0));
+      if(ms <= 0) return null;
+      if(iv.__inTask) return null;   // 任务内等待 = 让出本轮 tick
+      if(ms > 500) throw new PyErr('ValueError',
+        'time.sleep_ms(' + ms + ') 超上限：端内同步执行最多等 500ms（更久会冻住界面）。\n'
+        + '要等更长时间 / 周期性跑，用端内常驻任务：\n'
+        + '    import svc\n'
+        + '    svc.after(3, job)     # 3 秒后跑一次\n'
+        + '    svc.every(5, job)     # 每 5 秒跑一次\n'
+        + '任务里的 print 用 svc.logs() 取回。');
+      const untilMs = Date.now() + ms;
+      while(Date.now() < untilMs){}
       return null;
     });
     // [v1.21.55] strftime 支持第二参（struct_time / 9 元组），此前只会格式化当前时刻

@@ -1246,7 +1246,7 @@ class Interp {
     };
     const local = loadLocal(name);
     if(local) return local;
-    throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (内置: math random json hashlib string time datetime re itertools collections functools os sys statistics numpy heapq svc; 或工作区/site-packages 本地 .py)");
+    throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (内置: math random json hashlib string time datetime re itertools collections functools os sys statistics numpy heapq svc gui; 或工作区/site-packages 本地 .py)");
   }
 
   /* --- 表达式求值 --- */

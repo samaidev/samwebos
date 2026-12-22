@@ -1853,14 +1853,14 @@ globalThis.__pyModules = {
     const tbl = () => { if(!iv.__tasks) iv.__tasks = []; return iv.__tasks; };
     let seq = 0;
     const add = (sec, fn, repeat, name) => {
-      if(!fn) throw new PyErr('TypeError', 'svc.every/svc.after 的第 2 个参数必须是可调用对象（函数）');
-      // [v1.21.74] 只有会被宿主 tick 驱动的顶层解释器才能登记任务：
+      if(!fn) throw new PyErr('TypeError', 'svc.every/svc.after 的第 2 个参数必须是可调用对象（函数）');      // [v1.21.74] 只有会被宿主 tick 驱动的顶层解释器才能登记任务：
       // exec/eval 的子解释器不在驱动链上，登记了就是「永不执行的孤儿任务」，
       // 与其静默失效，不如当场报错讲清楚。
       if(iv.__tasksDriver !== true) throw new PyErr('RuntimeError',
         'svc.every/svc.after 只能在顶层 python_exec 代码里登记（exec/eval 的子解释器不参与定时驱动）。'
         + '请把 svc.every(...) 写在 python_exec 的顶层，函数体里只放纯逻辑。');
-      let s = Number(pyToNum(sec));
+      let s = 0.05;
+      try { s = Number(pyToNum(sec)); } catch(e){ s = 0.05; }
       if(!isFinite(s) || s <= 0) s = 0.05;
       if(s < 0.05) s = 0.05;
       const id = ++seq;
@@ -1903,6 +1903,129 @@ globalThis.__pyModules = {
     N('clear_logs', () => { if(iv.__taskLog) iv.__taskLog.length = 0; return null; });
     m.ns.set('__doc__', '端内常驻任务：svc.every(秒, 函数[, 名字]) / svc.after(秒, 函数) / '
       + 'svc.cancel(id) / svc.cancel_all() / svc.list() / svc.logs(n) / svc.count()');
+    return m;
+  },
+
+  // [v1.21.75] gui —— 端内窗口层（Py 直接画界面）
+  // 定位：不是「移植桌面」，而是给 Py 一个最小的窗口/控件协议。Py 描述界面，
+  // 小程序用原生组件渲染（可拖动、可多开、叠在聊天页之上）。没有 wasm、没有
+  // 网络、没有服务器参与：全部在主线程内存里生成，随会话解释器一起回收。
+  // 限制：窗口内不支持任意 HTML/JS（微信没有可嵌入的 iframe），只提供原语控件。
+  gui(iv){
+    const m = new PyModule('gui');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const root = () => { if(!iv.__gui) iv.__gui = { seq: 0, wins: [], cbs: {} }; return iv.__gui; };
+    const MAXW = 4, MAXI = 60;
+    const txt = (v) => (v === null || v === undefined) ? '' : (typeof v === 'string' ? v : String(v));
+    const num = (v, d) => {
+      if(v === null || v === undefined) return d;
+      if(typeof v === 'number') return isFinite(v) ? v : d;
+      let n;
+      try { n = Number(pyToNum(v)); } catch(e){ return d; }   // pyToNum 对 list/None 会抛
+      return isFinite(n) ? n : d;
+    };
+    const findWin = (id) => { const r = root(); for(let i=0;i<r.wins.length;i++) if(r.wins[i].id===id) return r.wins[i]; return null; };
+
+    const mkWin = (title, w, h) => {
+      const r = root();
+      if(r.wins.length >= MAXW) throw new PyErr('RuntimeError',
+        '最多同时开 ' + MAXW + ' 个窗口（手机上再多也没法看）。先 w.close() 掉不用的。');
+      const id = ++r.seq;
+      const win = { id: id, title: txt(title) || ('窗口 ' + id),
+        w: Math.max(200, Math.min(600, num(w, 320))),
+        h: Math.max(140, Math.min(720, num(h, 320))),
+        items: [] };
+      r.wins.push(win);
+      const push = (it) => {
+        const wv = findWin(id);
+        if(!wv) throw new PyErr('RuntimeError', '窗口已关闭，无法再写入内容');
+        if(wv.items.length >= MAXI) return null;
+        wv.items.push(it);
+        return it;
+      };
+      const obj = { __pyobj__: true, __guiwin__: id, id: id };
+      obj.title = new PyNative('title', (a) => { const wv = findWin(id); if(wv) wv.title = txt(a[0]); return null; });
+      obj.text = new PyNative('text', (a) => { push({ k: 'text', v: txt(a[0]).slice(0, 4000) }); return null; });
+      obj.heading = new PyNative('heading', (a) => { push({ k: 'heading', v: txt(a[0]).slice(0, 200) }); return null; });
+      obj.divider = new PyNative('divider', () => { push({ k: 'divider' }); return null; });
+      obj.progress = new PyNative('progress', (a) => { push({ k: 'progress', v: Math.max(0, Math.min(1, num(a[0], 0))) }); return null; });
+      obj.image = new PyNative('image', (a) => { push({ k: 'image', src: txt(a[0]).slice(0, 400000) }); return null; });
+      obj.table = new PyNative('table', (a) => {
+        const rows = (a[0] && a[0].__tup) ? a[0].a : (Array.isArray(a[0]) ? a[0] : []);
+        const out = [];
+        for(let i = 0; i < rows.length && i < 60; i++){
+          const row = rows[i];
+          const cells = (row && row.__tup) ? row.a : (Array.isArray(row) ? row : [row]);
+          out.push(cells.slice(0, 8).map((c) => txt(c).slice(0, 60)));
+        }
+        push({ k: 'table', rows: out, head: a[1] === undefined ? true : !!a[1] });
+        return null;
+      });
+      obj.chart = new PyNative('chart', (a) => {
+        // chart(kind, series)：series = [[x,y],...] 或 {'名字': [[x,y],...]} 或 [[x,y],...]
+        const kind = txt(a[0]) || 'line';
+        const src = a[1];
+        const series = [];
+        const pick = (pts, name) => {
+          const arr = (pts && pts.__tup) ? pts.a : (Array.isArray(pts) ? pts : []);
+          const out = [];
+          for(let i = 0; i < arr.length && i < 800; i++){
+            const p = arr[i];
+            if(p && p.__tup){ out.push([num(p.a[0], i), num(p.a[1], 0)]); }
+            else if(Array.isArray(p)){ out.push([num(p[0], i), num(p[1], 0)]); }
+          }
+          if(out.length) series.push({ name: name || '', points: out });
+        };
+        if(src && src.__pydict && src.m){
+          // PyDict 的 Map 键是 hashKey 结果（字符串键带 's:' 前缀），
+          // 部分路径的 value 是 [原键, 真值] 二元组 —— 两种都还原
+          for(const [hk, hv] of src.m){
+            let nm = (typeof hk === 'string' && hk.indexOf('s:') === 0) ? hk.slice(2) : txt(hk);
+            let val = hv;
+            if(Array.isArray(hv) && hv.length === 2 && hv[0] === nm) val = hv[1];
+            else if(hv && hv.__tup && hv.a && hv.a.length === 2 && hv.a[0] === nm) val = hv.a[1];
+            pick(val, nm);
+          }
+        } else {
+          pick(src, '');
+        }
+        push({ k: 'chart', kind: kind, series: series.slice(0, 6), w: num(a[2], 0), h: num(a[3], 0) });
+        return null;
+      });
+      obj.button = new PyNative('button', (a) => {
+        const r2 = root();
+        const bid = ++r2.seq;
+        if(typeof a[1] !== 'undefined' && a[1]) r2.cbs[bid] = a[1];
+        push({ k: 'button', id: bid, label: txt(a[0]).slice(0, 40) || '执行', hasCb: !!r2.cbs[bid] });
+        return bid;
+      });
+      obj.keyval = new PyNative('keyval', (a) => {
+        const rows = (a[0] && a[0].__tup) ? a[0].a : (Array.isArray(a[0]) ? a[0] : []);
+        const out = [];
+        for(let i = 0; i < rows.length && i < 30; i++){
+          const p = rows[i];
+          const pair = (p && p.__tup) ? p.a : (Array.isArray(p) ? p : [p, '']);
+          out.push([txt(pair[0]).slice(0, 40), txt(pair[1]).slice(0, 120)]);
+        }
+        push({ k: 'keyval', rows: out });
+        return null;
+      });
+      obj.clear = new PyNative('clear', () => { const wv = findWin(id); if(wv) wv.items = []; return null; });
+      obj.close = new PyNative('close', () => {
+        const r2 = root();
+        for(let i = 0; i < r2.wins.length; i++) if(r2.wins[i].id === id) { r2.wins.splice(i, 1); break; }
+        return null;
+      });
+      return obj;
+    };
+
+    N('win', (a) => mkWin(a[0], a[1], a[2]));
+    N('close_all', () => { const r = root(); r.wins.length = 0; r.cbs = {}; return null; });
+    N('count', () => root().wins.length);
+    // 只读快照（给 Python 侧自检/调试用，形式和 JS 层收到的一致）
+    N('snapshot', () => JSON.stringify(root().wins).slice(0, 2000));
+    m.ns.set('__doc__', '端内窗口层：w = gui.win("标题", 宽, 高) → '
+      + 'w.text/heading/keyval/table/chart/image/progress/button/divider/clear/close');
     return m;
   },
 

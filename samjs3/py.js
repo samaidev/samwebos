@@ -1673,7 +1673,9 @@ class Interp {
     for(const fr of (e.tb || [])){
       lines += '  File "' + (fr.file || '<string>') + '", line ' + fr.line + (fr.func ? ', in ' + fr.func : '') + '\n';
       const src = (fr.line ? this.srcLineText(fr.line) : null);
-      if(src) lines += '    ' + src + '\n';
+      // [v1.21.64] 与 CPython 一致：源码行去原缩进后前置 4 空格
+      //（此前原缩进 + 4 空格 → 8 空格，层级看着像多嵌了一层）
+      if(src) lines += '    ' + String(src).replace(/^\s+/, '') + '\n';
     }
     let emsg = e.msg || '';
     if(tn === 'KeyError' && emsg && !/^['\"]/.test(emsg)) emsg = "'" + emsg + "'";

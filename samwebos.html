@@ -7181,6 +7181,9 @@ globalThis.__pyModules = {
       const win = { id: id, title: txt(title) || ('窗口 ' + id),
         w: Math.max(200, Math.min(600, num(w, 320))),
         h: Math.max(140, Math.min(720, num(h, 320))),
+        // [v1.21.105] 窗口 UI 状态：min/max 由页面按钮与 Python 双方控制，
+        // uiRev 每次显式改就 +1，页面靠它判断「是 Python 改的还是自己改的」。
+        min: false, max: false, uiRev: 0,
         items: [] };
       r.wins.push(win);
       const push = (it) => {
@@ -8234,6 +8237,27 @@ globalThis.__pyModules = {
         for(let i = 0; i < r2.wins.length; i++) if(r2.wins[i].id === id) { r2.wins.splice(i, 1); break; }
         return null;
       });
+      // [v1.21.105] 最小化/最大化/还原：只改端内 UI 状态，窗口与内容都还在
+      //（最小化后移到屏幕外，节点不销毁 → 仍能继续写入、仍能截图）
+      const setUI = (fn) => {
+        const wv = findWin(id);
+        if(!wv) throw new PyErr('RuntimeError', '窗口已关闭');
+        fn(wv);
+        wv.uiRev = (wv.uiRev || 0) + 1;
+        bumpUI();
+        return null;
+      };
+      obj.minimize = new PyNative('minimize', (aa) => setUI((wv) => {
+        wv.min = (aa[0] === undefined) ? true : !!aa[0];
+      }));
+      obj.maximize = new PyNative('maximize', (aa) => setUI((wv) => {
+        wv.max = (aa[0] === undefined) ? true : !!aa[0];
+        if(wv.max) wv.min = false;
+      }));
+      obj.restore = new PyNative('restore', () => setUI((wv) => { wv.min = false; wv.max = false; }));
+      // 只读：当前是否最小化/最大化（页面点按钮也会变，模型可随时查）
+      Object.defineProperty(obj, 'minimized', { get: () => { const wv = findWin(id); return wv ? !!wv.min : false; } });
+      Object.defineProperty(obj, 'maximized', { get: () => { const wv = findWin(id); return wv ? !!wv.max : false; } });
       // [v1.21.104] 窗口截图：Python 只登记意图（页面才有 canvas），页面截完整理成 PNG
       // 存进文件库，状态回写 root().shotState[seq]；用 gui.shot_status(ref) 查。
       obj.screenshot = new PyNative('screenshot', (aa, kw2) => {
@@ -8316,6 +8340,8 @@ globalThis.__pyModules = {
       + 's.box/sphere/cylinder/cone/torus/plane/line/points/mesh/move/remove/fog/light/camera/clear'
       + '（支持 id= 与 scale=，配合 svc.every(0.05, tick) 做实时 3D 动画/游戏）；'
       + 'gui.snapshot(win_id=None) 取 JSON 结构；'
+      + '窗口 UI：w.minimize()/maximize()/restore() 最小化（移出屏幕、内容不丢、仍可截图与写入）、'
+      + '最大化、还原；w.minimized / w.maximized 只读查状态（用户点标题栏按钮也会改）。'
       + 'w.screenshot(scale=2) / gui.screenshot(win_id=None, scale=2) 让页面把窗口画成 PNG 存进'
       + '文件库（返回 "shot#N"），再用 gui.shot_status("shot#N") 查 state/path/note');
     return m;

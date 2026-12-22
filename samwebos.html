@@ -1308,6 +1308,14 @@ var SamWorker = {
 // 本文件三处 [sznm] 补丁：①Interp 步数预算（防死循环卡死主线程）②eval 入口
 // tick ③importModule 本地 .py 兜底（wsLoader 桥）。其余 100% 上游原样。
 // 上游同步：更新时重跑 scripts/integrate_pysam.py。
+// ═══════════════ lingxi/miniprogram/utils/pysam_engine.js ═══════════════
+// [v1.21.18] SamJS 自研 Python 引擎（github.com/samaidev/samwebos samjs3/py.js
+// 移植版）——替换 v1.17.35 起的自研 pyjs 四件（pyjs/pyjs_interp/pyjs_methods/
+// pyjs_modules，共 196KB）为 samjs 引擎（181KB，能力更全：match 语句/装饰器/
+// 异常链/完整 f-string/bytes/numpy/heapq/statistics 等）。
+// 本文件三处 [sznm] 补丁：①Interp 步数预算（防死循环卡死主线程）②eval 入口
+// tick ③importModule 本地 .py 兜底（wsLoader 桥）。其余 100% 上游原样。
+// 上游同步：更新时重跑 scripts/integrate_pysam.py。
 /* eslint-disable */
 /* ============================================================
  * SamJS 自研 Python 引擎 — 第 1 部分：词法分析器 + 语法分析器
@@ -6073,12 +6081,56 @@ function installBuiltins(iv, env){
     try { return it.next(); } catch(e){ if(e instanceof StopIt){ if(args.length > 1) return args[1]; throw new PyErr('StopIteration', ''); } throw e; }
   });
   B('callable', (args) => { const v = args[0]; return !!(v && (v.__pyfunc || v.__native || v.__pyclass || v.__bound || (v.__pyinst && lookupClass(v.cls, '__call__')))); });
+  // [v1.21.82] dir() 补齐代理对象：此前只认 __pyinst/__pymod/str/list，
+  // gui 窗口、scene3d 场景句柄、dict、set、数字一律返回 [] —— 模型没法自查
+  // API（连 w 有哪些方法都要靠猜），报错时也无从确认对象到底支持什么。
+  const DIR_NOISE = { '__name__': 1, '__qualname__': 1, '__module__': 1, '__doc__': 1 };
+  const DIR_DICT = ['clear','copy','fromkeys','get','items','keys','pop','popitem','setdefault','update','values'];
+  const DIR_SET = ['add','clear','copy','difference','difference_update','discard','intersection',
+                   'intersection_update','isdisjoint','issubset','issuperset','pop','remove',
+                   'symmetric_difference','union','update'];
+  const DIR_NUM = ['bit_length','conjugate','denominator','imag','is_integer','numerator','real'];
   B('dir', (args) => {
-    const v = args[0];
-    if(v && v.__pyinst){ const names = new Set([...v.attrs.keys()]); let c = v.cls; while(c){ for(const k of c.ns.keys()) names.add(k); c = c.base; } return [...names].sort(); }
+    const v = args.length ? args[0] : undefined;
+    // 无参 dir() = 当前作用域名（CPython 语义）
+    if(args.length === 0 || v === undefined){
+      const scope = iv.curEnv || iv.modEnv;
+      const names = [];
+      for(const [k] of scope.v) if(!DIR_NOISE[k]) names.push(k);
+      return names.sort();
+    }
+    if(v === null) return [];
+    if(v && v.__pyinst){
+      const names = new Set();
+      for(const k of v.attrs.keys()) names.add(k);
+      let c = v.cls;
+      while(c){ for(const k of c.ns.keys()) if(!DIR_NOISE[k]) names.add(k); c = c.base; }
+      return [...names].sort();
+    }
     if(v && v.__pymod) return [...v.ns.keys()].sort();
+    if(v && v.__pydict) return DIR_DICT.slice();
+    if(v && v.__pyset) return DIR_SET.slice();
     if(typeof v === 'string') return STR_METHODS.slice().sort();
     if(Array.isArray(v)) return ['append','clear','copy','count','extend','index','insert','pop','remove','reverse','sort'];
+    if(typeof v === 'number'){
+      return (typeof v === 'number' && Number.isInteger(v)) ? DIR_NUM.slice()
+        : ['conjugate','denominator','imag','is_integer','numerator','real'];
+    }
+    if(typeof v === 'boolean') return DIR_NUM.slice();
+    if(typeof v === 'function' || (v && v.__native) || (v && v.__pyfunc))
+      return ['__call__','__doc__','__name__'];
+    // 其余内部类型给各自的方法名，绝不能把引擎内部字段（a/b/m/step）漏出去
+    if(v && v.__tup) return ['count','index'];
+    if(v && v.__pybytes) return ['count','decode','endswith','find','hex','index','join','lower','replace','split','startswith','strip','upper'];
+    if(v && v.__range) return ['count','index','start','step','stop'];
+    if(v && v.__pyobj__){
+      // 代理门面（gui.win 窗口 / w.scene3d 场景 / liveapp 句柄等）：
+      // 方法就是挂在其上的普通键，跳过 __ 开头的内部标记。
+      const out = [];
+      for(const k of Object.keys(v)) if(k.slice(0,2) !== '__') out.push(k);
+      return out.sort();
+    }
+    if(typeof v === 'object') return [];
     return [];
   });
   B('globals', () => {

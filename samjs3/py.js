@@ -5820,7 +5820,8 @@ globalThis.__pyModules = {
     const m = new PyModule('gui');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
     const root = () => { if(!iv.__gui) iv.__gui = { seq: 0, wins: [], cbs: {} }; return iv.__gui; };
-    const MAXW = 4, MAXI = 60;
+    // [v1.21.91] 窗口名额 4→6；liveapp 浮层不占这里的名额（两套分池计数）
+    const MAXW = 6, MAXI = 60;
     const txt = (v) => (v === null || v === undefined) ? '' : (typeof v === 'string' ? v : String(v));
     const num = (v, d) => {
       if(v === null || v === undefined) return d;
@@ -5833,8 +5834,12 @@ globalThis.__pyModules = {
 
     const mkWin = (title, w, h) => {
       const r = root();
-      if(r.wins.length >= MAXW) throw new PyErr('RuntimeError',
-        '最多同时开 ' + MAXW + ' 个窗口（手机上再多也没法看）。先 w.close() 掉不用的。');
+      if(r.wins.length >= MAXW) {
+        const names = r.wins.map((x) => '「' + x.title + '」').join(' ');
+        throw new PyErr('RuntimeError',
+          '已开 ' + r.wins.length + ' 个窗口：' + names + '（上限 ' + MAXW + '）。' +
+          '先 w.close() 掉不用的；liveapp 浮层不占这个名额。');
+      }
       const id = ++r.seq;
       const win = { id: id, title: txt(title) || ('窗口 ' + id),
         w: Math.max(200, Math.min(600, num(w, 320))),
@@ -6099,7 +6104,7 @@ globalThis.__pyModules = {
           cylinder: ['pos', 'r', 'radius', 'r_top', 'h', 'height', 'color', 'segments', 'wireframe', 'opacity', 'scale', 'rot', 'id'],
           cone: ['pos', 'r', 'radius', 'h', 'height', 'color', 'segments', 'wireframe', 'opacity', 'scale', 'rot', 'id'],
           torus: ['pos', 'r', 'radius', 'tube', 'color', 'segments', 'tubular', 'rot', 'wireframe', 'opacity', 'scale', 'id'],
-          plane: ['pos', 'size', 'color', 'rot', 'wireframe', 'opacity', 'scale', 'id'],
+          plane: ['pos', 'size', 'color', 'rot', 'wireframe', 'opacity', 'scale', 'id', 'texture'],
           line: ['points', 'color', 'closed', 'id'],
           points: ['points', 'color', 'size', 'id'],
           mesh: ['vertices', 'faces', 'color', 'pos', 'rot', 'scale', 'wireframe', 'opacity', 'id'],
@@ -6108,7 +6113,9 @@ globalThis.__pyModules = {
           fog: ['color', 'near', 'far'],
           move: ['id', 'pos', 'rot', 'scale', 'color', 'opacity'],
           instances: ['t', 'type', 'items', 'pos', 'rot', 'scale', 'color', 'opacity', 'size',
-            'r', 'radius', 'h', 'height', 'segments', 'tube', 'tubular', 'wireframe', 'id']
+            'r', 'radius', 'h', 'height', 'segments', 'tube', 'tubular', 'wireframe', 'id'],
+          tween: ['id', 'pos', 'rot', 'scale', 'color', 'opacity', 'ms', 'delay', 'ease', 'loop', 'repeat'],
+          text3d: ['text', 'pos', 'size', 'color', 'bg', 'opacity', 'id', 'rot', 'billboard', 'bold']
         };
         const TYPO = {
           look: 'target', lookat: 'target', look_at: 'target', targetPos: 'target', focus: 'target',
@@ -6173,7 +6180,9 @@ globalThis.__pyModules = {
           lights: [],
           objects: [],
           warnings: [],
-          ev: null
+          ev: null,
+          tweens: [],
+          animVer: 0
         };
         const setFog = (color, near, far) => {
           if(color === false || color === null){ scene.fog = null; return sObj; }
@@ -6406,6 +6415,13 @@ globalThis.__pyModules = {
             opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
           };
           if(o.scale !== undefined) sp.scale = vec(o.scale, [1, 1, 1]);
+          // [v1.21.91] 贴图：texture="https://..." 或 "data:image/png;base64,..."
+          if(o.texture !== undefined && o.texture !== null && o.texture !== ''){
+            const tx = txt(o.texture);
+            if(!/^(https?:|data:image\/|wxfile:)/i.test(tx)) throw new PyErr('ValueError',
+              'texture 需要图片 URL（https://… 或 data:image/…;base64,…），收到: ' + tx.slice(0, 40));
+            sp.texture = tx.slice(0, 200000);
+          }
           const oid = oidOf(o); if(oid) sp.id = oid;
           return pushObj(sp);
         });
@@ -6640,6 +6656,76 @@ globalThis.__pyModules = {
             if(tHit < bestT){ bestT = tHit; best = ob.id; }
           }
           return best === null ? '' : best;
+        });
+
+        // ── [v1.21.91] tween：补间动画在渲染侧插值，Python 只发一次指令 ──
+        // 变道、金币旋转这类"从 A 到 B 用 300ms"的动作，不用每帧算：
+        //   s.tween("car", pos=[3,0,0], ms=260, ease="out")
+        // ease: linear / in / out / inout；loop=True 一直来回。
+        // 注意：动画值只在渲染侧生效，Python 里读 car.pos 仍是原值；
+        // 需要读实时位置就用 s.move() 自己推进。
+        sObj.tween = new PyNative('tween', (aa, kw2) => {
+          const o = kw2 || {};
+          chk(o, AL.tween, 'tween');
+          const idStr = txt(o.id !== undefined ? o.id : aa[0]).slice(0, 64);
+          if(!idStr) throw new PyErr('TypeError', 'tween() 需要 id：s.tween("car", pos=[3,0,0], ms=260)');
+          if(findObjIdx(idStr) < 0){
+            const known = scene.objects.map(function(x){ return x.id; }).filter(Boolean).slice(0, 10);
+            throw new PyErr('ValueError', 'tween() 找不到 id="' + idStr + '"'
+              + (known.length ? ('；当前可用 id：' + known.join(', ')) : '（场景里还没有带 id 的对象）'));
+          }
+          const ms = Math.max(16, Math.min(10000, num(o.ms !== undefined ? o.ms : o.duration, 300)));
+          const tw = {
+            seq: 'tw' + sid + '_' + (++scene.animVer),
+            id: idStr,
+            ms: ms,
+            delay: Math.max(0, Math.min(5000, num(o.delay, 0))),
+            ease: (txt(o.ease) || 'out').toLowerCase(),
+            loop: !!(o.loop !== undefined ? o.loop : o.repeat)
+          };
+          if(o.pos !== undefined) tw.pos = vec(o.pos, [0, 0, 0]);
+          if(o.rot !== undefined) tw.rot = vec(o.rot, [0, 0, 0]);
+          if(o.scale !== undefined) tw.scale = vec(o.scale, [1, 1, 1]);
+          if(o.color !== undefined) tw.color = col(o.color, '#4f8cff');
+          if(o.opacity !== undefined) tw.opacity = Math.max(0, Math.min(1, num(o.opacity, 1)));
+          if(tw.pos === undefined && tw.rot === undefined && tw.scale === undefined
+            && tw.color === undefined && tw.opacity === undefined){
+            throw new PyErr('TypeError', 'tween() 至少要给一个目标：pos= / rot= / scale= / color= / opacity=');
+          }
+          // 同一对象同一时刻只保留最后一条（避免队列堆积）
+          scene.tweens = (scene.tweens || []).filter(function(t){ return t.id !== idStr; });
+          if(scene.tweens.length >= 24) scene.tweens.shift();
+          scene.tweens.push(tw);
+          return sObj;
+        });
+        // ── [v1.21.91] text3d：3D 里的文字（飘字 / 金币 +25 / 标签）──
+        // 用离屏 2D canvas 画字再上传成纹理，贴在永远面向相机的 quad 上。
+        sObj.text3d = new PyNative('text3d', (aa, kw2) => {
+          const o = kw2 || {};
+          chk(o, AL.text3d, 'text3d');
+          const body = txt(o.text !== undefined ? o.text : aa[0]);
+          if(!body) throw new PyErr('ValueError', 'text3d() 需要 text="..."');
+          const sp = {
+            t: 'text3d',
+            text: body.slice(0, 40),
+            pos: vec(o.pos !== undefined ? o.pos : aa[1], [0, 1, 0]),
+            size: Math.max(0.02, Math.min(4, num(o.size !== undefined ? o.size : aa[2], 0.5))),
+            color: col(o.color !== undefined ? o.color : aa[3], '#ffd166'),
+            bg: o.bg === undefined ? '' : col(o.bg, 'transparent'),
+            opacity: Math.max(0, Math.min(1, num(o.opacity, 1))),
+            bold: o.bold === undefined ? true : !!o.bold,
+            billboard: o.billboard === undefined ? true : !!o.billboard,
+            rot: vec(o.rot, [0, 0, 0])
+          };
+          const oid = oidOf(o); if(oid) sp.id = oid;
+          return pushObj(sp);
+        });
+
+        // 停掉某个对象的补间（动画失控时兜底）
+        sObj.untween = new PyNative('untween', (aa) => {
+          const idStr = txt(aa[0]).slice(0, 64);
+          scene.tweens = (scene.tweens || []).filter(function(t){ return t.id !== idStr; });
+          return sObj;
         });
 
         sObj.clear = new PyNative('clear', () => {

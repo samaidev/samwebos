@@ -1316,6 +1316,14 @@ var SamWorker = {
 // 本文件三处 [sznm] 补丁：①Interp 步数预算（防死循环卡死主线程）②eval 入口
 // tick ③importModule 本地 .py 兜底（wsLoader 桥）。其余 100% 上游原样。
 // 上游同步：更新时重跑 scripts/integrate_pysam.py。
+// ═══════════════ lingxi/miniprogram/utils/pysam_engine.js ═══════════════
+// [v1.21.18] SamJS 自研 Python 引擎（github.com/samaidev/samwebos samjs3/py.js
+// 移植版）——替换 v1.17.35 起的自研 pyjs 四件（pyjs/pyjs_interp/pyjs_methods/
+// pyjs_modules，共 196KB）为 samjs 引擎（181KB，能力更全：match 语句/装饰器/
+// 异常链/完整 f-string/bytes/numpy/heapq/statistics 等）。
+// 本文件三处 [sznm] 补丁：①Interp 步数预算（防死循环卡死主线程）②eval 入口
+// tick ③importModule 本地 .py 兜底（wsLoader 桥）。其余 100% 上游原样。
+// 上游同步：更新时重跑 scripts/integrate_pysam.py。
 /* eslint-disable */
 /* ============================================================
  * SamJS 自研 Python 引擎 — 第 1 部分：词法分析器 + 语法分析器
@@ -6100,6 +6108,20 @@ function installBuiltins(iv, env){
       return names.sort();
     }
     if(v === null) return [];
+    // [v1.21.86] __dir__ 协议（CPython 语义）与宿主自陈名单：
+    // 动态属性（__getattr__ 生成的方法）只有对象自己知道有哪些，
+    // 此前 dir() 只列 attrs+类命名空间，模型看不到「实际能调」的方法。
+    if(v && typeof v === 'object'){
+      if(Array.isArray(v.__dirnames__)) return v.__dirnames__.map(function(x){ return String(x); }).sort();
+      let df = null;
+      try { df = getAttr(v, '__dir__', iv); } catch(e0){ df = null; }
+      if(df){
+        let res = null;
+        try { res = callValue(df, [], {}, 0); } catch(e1){ res = null; }
+        const arr = res ? (res.__tup ? res.a : (Array.isArray(res) ? res : null)) : null;
+        if(arr) return arr.map(function(x){ return String(x); }).sort();
+      }
+    }
     if(v && v.__pyinst){
       const names = new Set();
       for(const k of v.attrs.keys()) names.add(k);

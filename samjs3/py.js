@@ -4790,6 +4790,20 @@ function installBuiltins(iv, env){
       return names.sort();
     }
     if(v === null) return [];
+    // [v1.21.86] __dir__ 协议（CPython 语义）与宿主自陈名单：
+    // 动态属性（__getattr__ 生成的方法）只有对象自己知道有哪些，
+    // 此前 dir() 只列 attrs+类命名空间，模型看不到「实际能调」的方法。
+    if(v && typeof v === 'object'){
+      if(Array.isArray(v.__dirnames__)) return v.__dirnames__.map(function(x){ return String(x); }).sort();
+      let df = null;
+      try { df = getAttr(v, '__dir__', iv); } catch(e0){ df = null; }
+      if(df){
+        let res = null;
+        try { res = callValue(df, [], {}, 0); } catch(e1){ res = null; }
+        const arr = res ? (res.__tup ? res.a : (Array.isArray(res) ? res : null)) : null;
+        if(arr) return arr.map(function(x){ return String(x); }).sort();
+      }
+    }
     if(v && v.__pyinst){
       const names = new Set();
       for(const k of v.attrs.keys()) names.add(k);

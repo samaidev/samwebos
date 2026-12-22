@@ -448,8 +448,11 @@ class Interp {
     this.stdin = String(o.stdin == null ? '' : o.stdin);
     this.ipos = 0;
     this.argv = (o.argv && o.argv.length ? o.argv : ['main.py']).slice();
-    this.fs = Object.assign({}, o.fs || {});
-    this.fsTouched = {};
+    // [v1.21.66] fsShared/touchedShared：exec 子解释器必须与主解释器共用同一文件表。
+    // 此前 exec 传 fs: iv.fs，但构造里 Object.assign({}, ...) 是深一层拷贝 →
+    // 子解释器里写的文件外层看不见（os.replace 报 FileNotFoundError、原子写只剩 .tmp）。
+    this.fs = o.fsShared ? o.fsShared : Object.assign({}, o.fs || {});
+    this.fsTouched = o.touchedShared ? o.touchedShared : {};
     // [sznm] 步数预算（防 while True 卡死手机主线程；50M 步≈30-60s 上限）
     this.stepBudget = (o.stepBudget === undefined ? Infinity : (o.stepBudget || Infinity));   // [samjs] 未指定=不限（浏览器/worker 侧不设上限） o.stepBudget);
     this.steps = 0;
@@ -570,6 +573,10 @@ class Interp {
     // [sznm] NeedNetSig（requests 重放挂起）不是 Python 异常——原样上抛，
     // 由宿主（pysam/pysandbox 重放循环）捕获处理
     if(e && e.__neednet) throw e;
+    // [v1.21.66] rethrow：exec 的子解释器不能把异常吞成 {ok:false, error}，
+    // 否则 sys.exit(0) / raise Xxx 会被 exec 重新包成 RuntimeError 字符串，
+    // 外层 except SystemExit / except ValueError 全部失效。原样冒泡。
+    if(this.rethrow) throw e;
     if(e instanceof RetS) return {ok: true, code: 0, written: this.fsTouched};
     if(e instanceof LexErr){
       return {ok: false, code: 1, error: '  File "<string>", line ' + (e.line || 1) + '\nSyntaxError: ' + e.msg + '\n'};

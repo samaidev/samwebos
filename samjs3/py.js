@@ -1578,8 +1578,11 @@ class Interp {
     this.stdin = String(o.stdin == null ? '' : o.stdin);
     this.ipos = 0;
     this.argv = (o.argv && o.argv.length ? o.argv : ['main.py']).slice();
-    this.fs = Object.assign({}, o.fs || {});
-    this.fsTouched = {};
+    // [v1.21.66] fsShared/touchedShared：exec 子解释器必须与主解释器共用同一文件表。
+    // 此前 exec 传 fs: iv.fs，但构造里 Object.assign({}, ...) 是深一层拷贝 →
+    // 子解释器里写的文件外层看不见（os.replace 报 FileNotFoundError、原子写只剩 .tmp）。
+    this.fs = o.fsShared ? o.fsShared : Object.assign({}, o.fs || {});
+    this.fsTouched = o.touchedShared ? o.touchedShared : {};
     // [sznm] 步数预算（防 while True 卡死手机主线程；50M 步≈30-60s 上限）
     this.stepBudget = (o.stepBudget === undefined ? Infinity : (o.stepBudget || Infinity));   // [samjs] 未指定=不限（浏览器/worker 侧不设上限） o.stepBudget);
     this.steps = 0;
@@ -1700,6 +1703,10 @@ class Interp {
     // [sznm] NeedNetSig（requests 重放挂起）不是 Python 异常——原样上抛，
     // 由宿主（pysam/pysandbox 重放循环）捕获处理
     if(e && e.__neednet) throw e;
+    // [v1.21.66] rethrow：exec 的子解释器不能把异常吞成 {ok:false, error}，
+    // 否则 sys.exit(0) / raise Xxx 会被 exec 重新包成 RuntimeError 字符串，
+    // 外层 except SystemExit / except ValueError 全部失效。原样冒泡。
+    if(this.rethrow) throw e;
     if(e instanceof RetS) return {ok: true, code: 0, written: this.fsTouched};
     if(e instanceof LexErr){
       return {ok: false, code: 1, error: '  File "<string>", line ' + (e.line || 1) + '\nSyntaxError: ' + e.msg + '\n'};
@@ -4580,11 +4587,18 @@ function installBuiltins(iv, env){
   B('exec', (args) => {
     const src = pyStr(args[0]);
     const g = args.length > 1 ? args[1] : null;
+    // [v1.21.66] exec(code) 单参：CPython 用当前 globals/locals，此处用当前模块
+    // 命名空间（此前一律丢进空子环境 → exec("os.replace(...)") 报 NameError: os）
+    const outerEnv = (args.length > 1) ? null : iv.modEnv;
     const sub = new globalThis.__pyInterp({
       out: (s) => iv.out(s), err: (s) => iv.errOut(s),
-      fs: iv.fs, wsLoader: iv.wsLoader, modCache: iv.modCache,
+      // [v1.21.66] 共用文件表：exec 内 open()/os.replace 与外部完全同图
+      fsShared: iv.fs, touchedShared: iv.fsTouched,
+      wsLoader: iv.wsLoader, modCache: iv.modCache,
       sysMods: iv.sysMods, sysPath: iv.sysPath,
     });
+    // [v1.21.66] 异常原样冒泡（否则 SystemExit 变 RuntimeError 字符串）
+    sub.rethrow = true;
     // 先跑空串把 modEnv/builtinsEnv 建好并挂到 session（之后 runTop 复用同一 env）
     sub.session = { env: null };
     sub.runTop('', false);
@@ -4592,14 +4606,23 @@ function installBuiltins(iv, env){
     if (!env) throw new PyErr('RuntimeError', 'exec 初始化失败');
     // 注入已有命名空间
     const put = (k, v) => { try { env.setLocal(String(k), v); } catch (e2) { /* 跳过非法名 */ } };
-    if (g && g.__pydict) {
+    if (outerEnv) {
+      for (const [k, v] of outerEnv.v) put(k, v);
+    } else if (g && g.__pydict) {
       for (const [, pair] of g.m) put(pyStr(pair[0]), pair[1]);
     } else if (g && g.__pyinst && g.attrs) {
       for (const [k, v] of g.attrs) put(k, v);
     } else if (g && g.__pymodule && g.ns) {
       for (const [k, v] of g.ns) put(k, v);
     }
-    const r = sub.runTop(src, true);
+    let r = null;
+    try {
+      r = sub.runTop(src, true);
+    } catch (e3) {
+      // return 出现在 exec 顶层：CPython 里是 SyntaxError，这里宽容当正常结束
+      if (e3 && e3.__ret) r = { ok: true };
+      else throw e3;   // 其余（SystemExit / ValueError / 任意 PyErr）原样交给调用方
+    }
     if (r && r.ok === false) {
       throw new PyErr('RuntimeError', 'exec 执行失败: ' +
         String(r.error || '').trim().split('\n').slice(-1)[0]);
@@ -4607,7 +4630,9 @@ function installBuiltins(iv, env){
     // 回填（跳过内建注入的 dunder）
     const keys = [];
     for (const [k, v] of env.v) if (!/^__/.test(k)) keys.push([k, v]);
-    if (g && g.__pydict) {
+    if (outerEnv) {
+      for (const [k, v] of keys) { try { outerEnv.setLocal(k, v); } catch (e5) { /* 非法名跳过 */ } }
+    } else if (g && g.__pydict) {
       for (const [k, v] of keys) g.m.set(hashKey(k), [k, v]);
     } else if (g && g.__pyinst && g.attrs) {
       for (const [k, v] of keys) g.attrs.set(k, v);
@@ -4774,6 +4799,9 @@ function pyOpen(iv, args, kw){
     pos: 0,
   };
   if(mode.startsWith('w')){ f.data = ''; iv.write(path, ''); }
+  // [v1.21.66] 'x' 独占创建：真 Python 会立刻建出空文件（此前不建 →
+  // with open(p,'x') as f: ... 后 os.replace(p,...) 报 FileNotFoundError）
+  if(mode.startsWith('x')){ f.data = ''; iv.write(path, ''); }
   f.read = (n) => {
     if(mode[0] !== 'r' && !mode.includes('+')) throw new PyErr('OSError', 'File not open for reading');
     if(n === undefined || n === null){ const rest = f.data.slice(f.pos); f.pos = f.data.length; return rest; }
@@ -4794,7 +4822,8 @@ function pyOpen(iv, args, kw){
     return rest.split('\n').map((x, i, arr) => i < arr.length - 1 ? x + '\n' : x).filter(x => x !== '');
   };
   f.write = (s) => {
-    if(mode[0] !== 'w' && mode[0] !== 'a' && !mode.includes('+')) throw new PyErr('OSError', 'File not open for writing');
+    // [v1.21.66] 'x'（独占创建）同样是可写模式
+    if(mode[0] !== 'w' && mode[0] !== 'a' && mode[0] !== 'x' && !mode.includes('+')) throw new PyErr('OSError', 'File not open for writing');
     f.data += pyStr(s);
     iv.write(path, f.data);
     return pyStr(s).length;
@@ -4808,7 +4837,9 @@ function pyOpen(iv, args, kw){
   f.flush = () => null;
   f.readable = () => true; f.writable = () => true;
   f.__enter__ = new PyNative('__enter__', () => f);
-  f.__exit__ = new PyNative('__exit__', () => false);
+  // [v1.21.66] with 退出必须 close（此前 __exit__ 只 return false，
+  // 缓冲内容靠 f.write 的即时写碰巧还在，但 close 语义/落盘钩子全跳过）
+  f.__exit__ = new PyNative('__exit__', () => { try { f.close(); } catch (e4) { /* 忽略二次写失败 */ } return false; });
   f.__iter__ = new PyNative('__iter__', () => {
     let pos = 0;
     return {__isiter: true, next(){
@@ -7299,8 +7330,14 @@ globalThis.__pyModules = {
     N('fdatasync', () => null);
     N('replace', (a) => {
       const from = normWs(pyStr(a[0])), to = normWs(pyStr(a[1]));
+      // [v1.21.66] 视图兜底：文件只在 fsTouched（待落盘）里也认，先并回 fs 再搬。
+      // 这是「同一次执行内刚写的文件 replace 报 FileNotFoundError」的最后一道保险。
+      if(!wsHas(from) && iv.fsTouched && iv.fsTouched.hasOwnProperty(from)) iv.fs[from] = iv.fsTouched[from];
       if(!wsHas(from)) throw new PyErr('FileNotFoundError', "[Errno 2] No such file or directory: '" + pyStr(a[0]) + "'");
-      iv.fs[to] = iv.fs[from]; delete iv.fs[from]; return null;
+      if(from === to) return null;
+      iv.fs[to] = iv.fs[from]; delete iv.fs[from];
+      if(iv.fsTouched){ if(iv.fsTouched.hasOwnProperty(from)) delete iv.fsTouched[from]; iv.fsTouched[to] = iv.fs[to]; }
+      return null;
     });
     N('rename', (a) => m.ns.get('replace').fn(a, {}));
     N('rmdir', (a) => null);

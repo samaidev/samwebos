@@ -6004,6 +6004,248 @@ globalThis.__pyModules = {
         push({ k: 'keyval', rows: out });
         return null;
       });
+      // [v1.21.79] scene3d —— 3D 场景描述协议（宿主用内置零依赖手写 WebGL 渲染）
+      // 纯 JSON 描述树，零 DOM / 零网络依赖；支持链式调用与一次性 objects 声明。
+      obj.scene3d = new PyNative('scene3d', (a, kw) => {
+        const k = kw || {};
+        const r2 = root();
+        const sid = ++r2.seq;
+        const MAX_OBJ = 120, MAX_PTS = 2000, MAX_VERTS = 2000, MAX_FACES = 4000, MAX_LIGHTS = 8;
+        const asArr = (v) => (!v ? null : (v.__tup ? v.a : (Array.isArray(v) ? v : null)));
+        const vec = (v, def) => {
+          const arr = asArr(v);
+          if(!arr || !arr.length) return def.slice();
+          return def.map((d, i) => (i < arr.length ? num(arr[i], d) : d));
+        };
+        const col = (v, def) => {
+          if(v === null || v === undefined || v === '') return def;
+          if(typeof v === 'number' && isFinite(v)){
+            return '#' + Math.max(0, Math.min(0xffffff, Math.floor(v))).toString(16).padStart(6, '0');
+          }
+          const s = txt(v).trim();
+          return s ? s.slice(0, 32) : def;
+        };
+        const dKey = (kk) => (typeof kk === 'string' && kk.indexOf('s:') === 0) ? kk.slice(2) : txt(kk);
+        const dVal = (kk, vv) => {
+          const nm = dKey(kk);
+          if(Array.isArray(vv) && vv.length === 2 && vv[0] === nm) return vv[1];
+          if(vv && vv.__tup && vv.a && vv.a.length === 2 && vv.a[0] === nm) return vv.a[1];
+          return vv;
+        };
+        const dictToObj = (d) => {
+          const o = {};
+          if(d && d.__pydict && d.m){
+            for(const [hk, hv] of d.m) o[dKey(hk)] = dVal(hk, hv);
+          }
+          return o;
+        };
+        const argW = k.width !== undefined ? num(k.width, 0) : (k.w !== undefined ? num(k.w, 0) : num(a[0], 0));
+        const argH = k.height !== undefined ? num(k.height, 240) : (k.h !== undefined ? num(k.h, 240) : num(a[1], 240));
+        const scene = {
+          k: 'scene3d',
+          id: sid,
+          w: argW > 0 ? Math.max(120, Math.min(800, argW)) : 0,
+          h: Math.max(120, Math.min(600, argH || 240)),
+          bg: col(k.bg !== undefined ? k.bg : a[2], '#11151d'),
+          orbit: k.orbit === undefined ? true : !!k.orbit,
+          grid: k.grid === undefined ? true : !!k.grid,
+          axes: !!k.axes,
+          camera: { pos: [5, 4, 6], target: [0, 0, 0], fov: 45 },
+          lights: [],
+          objects: []
+        };
+        const pushObj = (spec) => {
+          if(scene.objects.length >= MAX_OBJ) return sObj;
+          scene.objects.push(spec);
+          return sObj;
+        };
+        const setCam = (pos, target, fov) => {
+          if(pos !== undefined) scene.camera.pos = vec(pos, scene.camera.pos);
+          if(target !== undefined) scene.camera.target = vec(target, scene.camera.target);
+          if(fov !== undefined) scene.camera.fov = Math.max(15, Math.min(120, num(fov, 45)));
+          return sObj;
+        };
+        const addLight = (kind, color, intensity, pos) => {
+          if(scene.lights.length >= MAX_LIGHTS) return sObj;
+          scene.lights.push({
+            kind: (txt(kind) || 'directional').toLowerCase(),
+            color: col(color, '#ffffff'),
+            intensity: Math.max(0, Math.min(10, num(intensity, 1))),
+            pos: vec(pos, [5, 8, 5])
+          });
+          return sObj;
+        };
+        const ptsOf = (raw, limit) => {
+          const arr = asArr(raw) || [];
+          const out = [];
+          for(let i = 0; i < arr.length && i < limit; i++){
+            const p = asArr(arr[i]);
+            if(!p || p.length < 2) continue;
+            out.push([num(p[0], 0), num(p[1], 0), num(p[2], 0)]);
+          }
+          return out;
+        };
+        const sObj = { __pyobj__: true, __guiscene3d__: sid, id: sid };
+        sObj.box = new PyNative('box', (aa, kw2) => {
+          const o = kw2 || {};
+          return pushObj({
+            t: 'box',
+            pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
+            size: vec(o.size !== undefined ? o.size : aa[1], [1, 1, 1]),
+            color: col(o.color !== undefined ? o.color : aa[2], '#4f8cff'),
+            rot: vec(o.rot !== undefined ? o.rot : aa[3], [0, 0, 0]),
+            wireframe: !!(o.wireframe !== undefined ? o.wireframe : false),
+            opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
+          });
+        });
+        sObj.sphere = new PyNative('sphere', (aa, kw2) => {
+          const o = kw2 || {};
+          return pushObj({
+            t: 'sphere',
+            pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
+            r: Math.max(0.01, num(o.r !== undefined ? o.r : (o.radius !== undefined ? o.radius : aa[1]), 0.5)),
+            color: col(o.color !== undefined ? o.color : aa[2], '#ff6b6b'),
+            segments: Math.max(6, Math.min(64, Math.floor(num(o.segments, 24)))),
+            wireframe: !!o.wireframe,
+            opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
+          });
+        });
+        sObj.cylinder = new PyNative('cylinder', (aa, kw2) => {
+          const o = kw2 || {};
+          const rb = Math.max(0.01, num(o.r !== undefined ? o.r : (o.radius !== undefined ? o.radius : aa[1]), 0.5));
+          const rt = o.r_top !== undefined ? Math.max(0, num(o.r_top, rb)) : rb;
+          return pushObj({
+            t: 'cylinder',
+            pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
+            r: rb,
+            r_top: rt,
+            h: Math.max(0.01, num(o.h !== undefined ? o.h : (o.height !== undefined ? o.height : aa[2]), 1)),
+            color: col(o.color !== undefined ? o.color : aa[3], '#2ec4b6'),
+            segments: Math.max(6, Math.min(64, Math.floor(num(o.segments, 24)))),
+            rot: vec(o.rot, [0, 0, 0]),
+            wireframe: !!o.wireframe,
+            opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
+          });
+        });
+        sObj.cone = new PyNative('cone', (aa, kw2) => {
+          const o = kw2 || {};
+          return pushObj({
+            t: 'cone',
+            pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
+            r: Math.max(0.01, num(o.r !== undefined ? o.r : (o.radius !== undefined ? o.radius : aa[1]), 0.5)),
+            h: Math.max(0.01, num(o.h !== undefined ? o.h : (o.height !== undefined ? o.height : aa[2]), 1)),
+            color: col(o.color !== undefined ? o.color : aa[3], '#ffb703'),
+            segments: Math.max(6, Math.min(64, Math.floor(num(o.segments, 24)))),
+            rot: vec(o.rot, [0, 0, 0]),
+            wireframe: !!o.wireframe,
+            opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
+          });
+        });
+        sObj.plane = new PyNative('plane', (aa, kw2) => {
+          const o = kw2 || {};
+          return pushObj({
+            t: 'plane',
+            pos: vec(o.pos !== undefined ? o.pos : aa[0], [0, 0, 0]),
+            size: vec(o.size !== undefined ? o.size : aa[1], [6, 6]),
+            color: col(o.color !== undefined ? o.color : aa[2], '#243044'),
+            rot: vec(o.rot !== undefined ? o.rot : aa[3], [-Math.PI / 2, 0, 0]),
+            wireframe: !!o.wireframe,
+            opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
+          });
+        });
+        sObj.line = new PyNative('line', (aa, kw2) => {
+          const o = kw2 || {};
+          const pts = ptsOf(o.points !== undefined ? o.points : aa[0], MAX_PTS);
+          if(pts.length < 2) throw new PyErr('ValueError', 'line() 至少需要 2 个点 [[x,y,z], ...]');
+          return pushObj({
+            t: 'line',
+            points: pts,
+            color: col(o.color !== undefined ? o.color : aa[1], '#ffd166'),
+            closed: !!o.closed
+          });
+        });
+        sObj.points = new PyNative('points', (aa, kw2) => {
+          const o = kw2 || {};
+          const pts = ptsOf(o.points !== undefined ? o.points : aa[0], MAX_PTS);
+          if(!pts.length) throw new PyErr('ValueError', 'points() 点集为空');
+          return pushObj({
+            t: 'points',
+            points: pts,
+            color: col(o.color !== undefined ? o.color : aa[1], '#7bdff2'),
+            size: Math.max(0.01, Math.min(5, num(o.size !== undefined ? o.size : aa[2], 0.12)))
+          });
+        });
+        sObj.mesh = new PyNative('mesh', (aa, kw2) => {
+          const o = kw2 || {};
+          const verts = ptsOf(o.vertices !== undefined ? o.vertices : aa[0], MAX_VERTS);
+          const rawFaces = asArr(o.faces !== undefined ? o.faces : aa[1]) || [];
+          const faces = [];
+          for(let i = 0; i < rawFaces.length && i < MAX_FACES; i++){
+            const f = asArr(rawFaces[i]);
+            if(!f || f.length < 3) continue;
+            const i0 = Math.floor(num(f[0], -1)), i1 = Math.floor(num(f[1], -1)), i2 = Math.floor(num(f[2], -1));
+            if(i0 >= 0 && i1 >= 0 && i2 >= 0 && i0 < verts.length && i1 < verts.length && i2 < verts.length){
+              faces.push([i0, i1, i2]);
+            }
+          }
+          if(!verts.length || !faces.length) throw new PyErr('ValueError', 'mesh() 需要非空的 vertices 和 faces');
+          return pushObj({
+            t: 'mesh',
+            vertices: verts,
+            faces: faces,
+            pos: vec(o.pos, [0, 0, 0]),
+            rot: vec(o.rot, [0, 0, 0]),
+            color: col(o.color !== undefined ? o.color : aa[2], '#a8dadc'),
+            wireframe: !!o.wireframe,
+            opacity: Math.max(0, Math.min(1, num(o.opacity, 1)))
+          });
+        });
+        sObj.light = new PyNative('light', (aa, kw2) => {
+          const o = kw2 || {};
+          return addLight(
+            o.kind !== undefined ? o.kind : aa[0],
+            o.color !== undefined ? o.color : aa[1],
+            o.intensity !== undefined ? o.intensity : aa[2],
+            o.pos !== undefined ? o.pos : aa[3]
+          );
+        });
+        sObj.camera = new PyNative('camera', (aa, kw2) => {
+          const o = kw2 || {};
+          return setCam(
+            o.pos !== undefined ? o.pos : aa[0],
+            o.target !== undefined ? o.target : aa[1],
+            o.fov !== undefined ? o.fov : aa[2]
+          );
+        });
+        sObj.clear = new PyNative('clear', () => {
+          scene.objects = [];
+          scene.lights = [];
+          return sObj;
+        });
+        if(k.camera && k.camera.__pydict){
+          const co = dictToObj(k.camera);
+          setCam(co.pos, co.target, co.fov);
+        }
+        if(k.objects){
+          const list = asArr(k.objects) || [];
+          for(let i = 0; i < list.length && i < MAX_OBJ; i++){
+            const raw = list[i];
+            if(!raw || !raw.__pydict) continue;
+            const o = dictToObj(raw);
+            const t = (txt(o.t !== undefined ? o.t : o.type) || 'box').toLowerCase();
+            if(t === 'box') sObj.box.fn([], o);
+            else if(t === 'sphere') sObj.sphere.fn([], o);
+            else if(t === 'cylinder') sObj.cylinder.fn([], o);
+            else if(t === 'cone') sObj.cone.fn([], o);
+            else if(t === 'plane') sObj.plane.fn([], o);
+            else if(t === 'line') sObj.line.fn([], o);
+            else if(t === 'points') sObj.points.fn([], o);
+            else if(t === 'mesh') sObj.mesh.fn([], o);
+          }
+        }
+        push(scene);
+        return sObj;
+      });
       obj.clear = new PyNative('clear', () => { const wv = findWin(id); if(wv) wv.items = []; return null; });
       obj.close = new PyNative('close', () => {
         const r2 = root();
@@ -6036,11 +6278,14 @@ globalThis.__pyModules = {
         wins: r.wins.map((w) => ({ id: w.id, title: w.title, items: w.items.length })) });
     });
     m.ns.set('__doc__', '端内窗口层：w = gui.win("标题", 宽, 高) → '
-      + 'w.text/heading/keyval/table/image/progress/button/divider/clear/close；'
+      + 'w.text/heading/keyval/table/image/progress/button/divider/scene3d/clear/close；'
       + 'w.chart(kind, series, name=None) 里 kind=line/bar/pie/doughnut，series 支持 '
       + '[[x,y],...] / [y,...] / {"系列名": [[x,y],...]} / {"name":..,"points":[...]} / '
       + '[[[x,y],...],[[x,y],...]] / {"涨":3,"跌":1}（饼图的类别:数值）；'
-      + 'x 可以是字符串标签（柱图/饼图会原样显示）；gui.snapshot(win_id=None) 取 JSON');
+      + 'x 可以是字符串标签（柱图/饼图会原样显示）；'
+      + 's = w.scene3d(h=240, bg="#11151d", grid=True, axes=False) → '
+      + 's.box/sphere/cylinder/cone/plane/line/points/mesh/light/camera/clear（内置 WebGL 3D 零依赖渲染）；'
+      + 'gui.snapshot(win_id=None) 取 JSON');
     return m;
   },
 

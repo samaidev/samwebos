@@ -3250,11 +3250,14 @@ globalThis.__pyModules = {
       const src = txt(a[0]);
       if(!src) throw new PyErr('ValueError', 'audio.play(src)：需要工作区文件路径或 http(s) 地址');
       const k = kw || {};
-      const id = 'au#' + (root().seq + 1);
+      // [v1.21.109] bgm=True：常驻背景音乐走独立槽位（id 固定 'bgm'，默认 loop），
+      // 不占 4 路音效配额，短音效连打也不会把 BGM 顶掉
+      const isBgm = truthy(k.bgm);
+      const id = isBgm ? 'bgm' : ('au#' + (root().seq + 1));
       const vol = numd(k.volume !== undefined ? k.volume : a[1], 1);
-      const lp = truthy(k.loop !== undefined ? k.loop : a[2]);
+      const lp = k.loop !== undefined ? truthy(k.loop) : (isBgm || truthy(a[2]));
       const rate = Math.max(0.3, Math.min(4, numd(k.rate, 1)));
-      fire('play', id, { src: src, volume: Math.max(0, Math.min(1, vol)), loop: lp, rate: rate });
+      fire('play', id, { src: src, volume: Math.max(0, Math.min(1, vol)), loop: lp, rate: rate, bgm: isBgm });
       root().states[id].src = src;
       return id;
     });

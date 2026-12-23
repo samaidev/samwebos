@@ -2061,13 +2061,32 @@ globalThis.__pyModules = {
         return it;
       };
       const obj = { __pyobj__: true, __guiwin__: id, id: id };
+      // [v1.21.112] 原生控件的参数契约：白名单之外一律抛 TypeError。
+      // 此前多余参数被静默吞掉 —— 传了 width/color/align 不报错也不生效，
+      // 只能靠 snapshot 回读才发现字段根本没进渲染树。静默吞参数是最贵的沉默：
+      // 开发者会反复试探、误以为「写对了只是没渲染」。
+      const strictArgs = (fname, fn, maxArgc, allowedKw) => new PyNative(fname, (a, kw) => {
+        const n = (a || []).length;
+        if(n > maxArgc){
+          throw new PyErr('TypeError', fname + '() 最多 ' + maxArgc + ' 个位置参数，收到 ' + n +
+            ' 个。原生控件是纯内容流，没有布局参数；并排/网格/坐标请用 scene3d 画。');
+        }
+        if(kw){
+          const bad = Object.keys(kw).filter((k) => k !== '__pydict' && (!allowedKw || allowedKw.indexOf(k) < 0));
+          if(bad.length){
+            throw new PyErr('TypeError', fname + '() 不支持参数 ' + bad.join('/') + '；可用参数：' +
+              ((allowedKw && allowedKw.length) ? allowedKw.join('/') : '无（原生控件是纯内容流，布局/样式请用 scene3d）'));
+          }
+        }
+        return fn(a, kw);
+      });
       obj.title = new PyNative('title', (a) => { const wv = findWin(id); if(wv) wv.title = txt(a[0]); return null; });
-      obj.text = new PyNative('text', (a) => { push({ k: 'text', v: txt(a[0]).slice(0, 4000) }); return null; });
-      obj.heading = new PyNative('heading', (a) => { push({ k: 'heading', v: txt(a[0]).slice(0, 200) }); return null; });
-      obj.divider = new PyNative('divider', () => { push({ k: 'divider' }); return null; });
-      obj.progress = new PyNative('progress', (a) => { push({ k: 'progress', v: Math.max(0, Math.min(1, num(a[0], 0))) }); return null; });
-      obj.image = new PyNative('image', (a) => { push({ k: 'image', src: txt(a[0]).slice(0, 400000) }); return null; });
-      obj.table = new PyNative('table', (a) => {
+      obj.text = strictArgs('text', (a) => { push({ k: 'text', v: txt(a[0]).slice(0, 4000) }); return null; }, 1);
+      obj.heading = strictArgs('heading', (a) => { push({ k: 'heading', v: txt(a[0]).slice(0, 200) }); return null; }, 1);
+      obj.divider = strictArgs('divider', () => { push({ k: 'divider' }); return null; }, 0);
+      obj.progress = strictArgs('progress', (a) => { push({ k: 'progress', v: Math.max(0, Math.min(1, num(a[0], 0))) }); return null; }, 1);
+      obj.image = strictArgs('image', (a) => { push({ k: 'image', src: txt(a[0]).slice(0, 400000) }); return null; }, 1);
+      obj.table = strictArgs('table', (a) => {
         const rows = (a[0] && a[0].__tup) ? a[0].a : (Array.isArray(a[0]) ? a[0] : []);
         const out = [];
         for(let i = 0; i < rows.length && i < 60; i++){
@@ -2077,8 +2096,8 @@ globalThis.__pyModules = {
         }
         push({ k: 'table', rows: out, head: a[1] === undefined ? true : !!a[1] });
         return null;
-      });
-      obj.chart = new PyNative('chart', (a, kw) => {
+      }, 2, ['head', 'rows']);
+      obj.chart = strictArgs('chart', (a, kw) => {
         // chart(kind, series, name=None)：kind = line/bar/pie/doughnut
         // series 按形状自动识别（不再要求用户猜写法）：
         //   1) [[x, y], ...]                       单序列；x 可以是数字，也可以是字符串标签
@@ -2088,7 +2107,18 @@ globalThis.__pyModules = {
         //   5) [[[x,y],...], [[x,y],...]]          多序列（无名，自动 系列1/2/3）
         // 之前三个坑：dict 名被当成 key 丢了、多组 pairs 只吃第一组、
         // 字符串 x 被 num() 换成索引（饼图不再显示「涨/跌/平」）—— 都在这里修。
-        const kind = (txt(a[0]) || 'line').toLowerCase();
+        // [v1.21.112] kind 可以省略：w.chart([3,1,2]) 里的人人都以为第一个参数是数据。
+        // 旧版会把它 txt() 成 "3,1,2" 当 kind，前端认不出就 fallback 画成折线、
+        // series 还空着 —— 表现为「传了数据却是一条空线」。
+        const isCont = (v) => !!(v && (v.__pydict || v.__tup || Array.isArray(v)));
+        const kindWanted = (kw && kw.kind != null) ? txt(kw.kind)
+          : (isCont(a[0]) ? '' : txt(a[0]));
+        const kind = (kindWanted || 'line').toLowerCase();
+        const KINDS_OK = ['line', 'bar', 'pie', 'doughnut'];
+        if(KINDS_OK.indexOf(kind) < 0){
+          throw new PyErr('ValueError', "chart(kind=...) 只支持 line/bar/pie/doughnut，收到 '" +
+            kind + "'。第一个参数是数据时可以省略 kind（默认 line）。");
+        }
         const series = [];
         const asList = (v) => {
           if(!v) return null;
@@ -2158,15 +2188,23 @@ globalThis.__pyModules = {
           if(v && v.__tup && v.a && v.a.length === 2 && v.a[0] === nm) return v.a[1];
           return v;
         };
-        const src0 = a[1];
-        // 兼容两种位置参数：chart(kind, s, name, w, h) 与老的 chart(kind, s, w, h)
+        // 数据源：chart(series) / chart(kind, series) 两种都认
+        const contAt = isCont(a[0]) ? 0 : 1;
+        let src0 = a[contAt];
+        if(kw && kw.series != null && (src0 == null || src0 === undefined)) src0 = kw.series;
+        // 位置参数：name/w/h 跟着数据走（chart(kind, s, name, w, h) 与老的 chart(kind, s, w, h)）
         let argName = '', argW = 0, argH = 0;
-        if(typeof a[2] === 'number'){ argW = a[2]; argH = num(a[3], 0); }
+        const pName = contAt + 1;
+        if(typeof a[pName] === 'number'){ argW = a[pName]; argH = num(a[pName + 1], 0); }
         else {
-          if(a[2] != null && !(a[2] && (a[2].__pydict || a[2].__tup || Array.isArray(a[2])))) argName = txt(a[2]);
-          argW = num(a[3], 0); argH = num(a[4], 0);
+          if(a[pName] != null && !isCont(a[pName])) argName = txt(a[pName]);
+          argW = num(a[pName + 1], 0); argH = num(a[pName + 2], 0);
         }
-        const kwName = (kw && kw.name != null) ? txt(kw.name) : argName;
+        // 关键字覆盖（同一件事只留一种写法即可）
+        if(kw && kw.name != null) argName = txt(kw.name);
+        if(kw && kw.w != null) argW = num(kw.w, 0);
+        if(kw && kw.h != null) argH = num(kw.h, 0);
+        const kwName = argName;
         if(src0 && src0.__pydict && src0.m){
           // 0) 最直觉的饼图写法：{"涨": 3, "跌": 1, "平": 2} —— 类别 → 数值
           let allScalar = true, anyScalar = false;
@@ -2224,23 +2262,32 @@ globalThis.__pyModules = {
         } else if(src0){
           addSeries(src0, kwName);
         }
-        if(!series.length && (kind === 'pie' || kind === 'doughnut')){
-          // 饼图空数据也要给个能看的占位，避免整块空白
-          series.push({ name: '', points: [['无数据', 1]] });
+        // [v1.21.112] 解析不出数据就抛错，别再画一张空图（饼图也不再塞占位）：
+        // 「画出来了但是空的」比直接报错难排查得多。
+        if(!series.length){
+          let got = 'None';
+          try {
+            if(src0 && src0.__pydict) got = 'dict(' + Array.from(src0.m.keys()).slice(0, 5).join(', ') + ')';
+            else if(src0 && src0.__tup) got = 'tuple(len=' + src0.a.length + ')';
+            else if(Array.isArray(src0)) got = 'list(len=' + src0.length + ')';
+            else if(src0 != null) got = typeof src0 + '(' + txt(src0).slice(0, 40) + ')';
+          } catch(eG){ got = '未知'; }
+          throw new PyErr('ValueError', 'chart() 没解析出数据点，收到 ' + got +
+            '。支持的写法：{类别: 数值}、[y1,y2,...]、[(x,y),...]、{"系列名": [(x,y),...]}、[[(x,y),...],...]');
         }
         push({ k: 'chart', kind: kind, series: series.slice(0, 6), w: argW, h: argH });
         return null;
-      });
-      obj.button = new PyNative('button', (a) => {
+      }, 5, ['kind', 'series', 'name', 'w', 'h']);
+      obj.button = strictArgs('button', (a) => {
         const r2 = root();
         const bid = ++r2.seq;
         if(typeof a[1] !== 'undefined' && a[1]) r2.cbs[bid] = a[1];
         push({ k: 'button', id: bid, label: txt(a[0]).slice(0, 40) || '执行', hasCb: !!r2.cbs[bid] });
         return bid;
-      });
+      }, 2, ['label', 'cb']);
       // [v1.21.78] 入参校验：此前 keyval({'a':1}) 静默渲染成空控件（用户靠
       // snapshot 回读才发现）。现在 dict 直接吃，其它非法形态抛 TypeError。
-      obj.keyval = new PyNative('keyval', (a) => {
+      obj.keyval = strictArgs('keyval', (a) => {
         const src = a[0];
         const out = [];
         const pushPair = (k, v) => {
@@ -2278,7 +2325,7 @@ globalThis.__pyModules = {
         }
         push({ k: 'keyval', rows: out });
         return null;
-      });
+      }, 1);
       // [v1.21.79] scene3d —— 3D 场景描述协议（宿主用内置零依赖手写 WebGL 渲染）
       // 纯 JSON 描述树，零 DOM / 零网络依赖；支持链式调用与一次性 objects 声明。
       obj.scene3d = new PyNative('scene3d', (a, kw) => {
@@ -3198,10 +3245,15 @@ globalThis.__pyModules = {
     });
     m.ns.set('__doc__', '端内窗口层：w = gui.win("标题", 宽, 高) → '
       + 'w.text/heading/keyval/table/image/progress/button/divider/scene3d/clear/close；'
-      + 'w.chart(kind, series, name=None) 里 kind=line/bar/pie/doughnut，series 支持 '
+      + '【1.21.112】原生控件只认白名单参数：多传位置参数或未知关键字一律抛 TypeError（不再静默忽略），'
+      + '因为没有布局/样式参数 —— 并排、网格、坐标、颜色都要用 scene3d 自己画。'
+      + 'w.chart(kind, series, name=None, w=0, h=0)，kind 可省略（第一个参数给数据时默认 line），series 支持 '
       + '[[x,y],...] / [y,...] / {"系列名": [[x,y],...]} / {"name":..,"points":[...]} / '
       + '[[[x,y],...],[[x,y],...]] / {"涨":3,"跌":1}（饼图的类别:数值）；'
       + 'x 可以是字符串标签（柱图/饼图会原样显示）；'
+      + '【1.21.112】chart 也接受关键字：w.chart(series=[...], kind="bar")、w.chart("bar", data, w=300, h=160)；'
+      + 'kind 只支持 line/bar/pie/doughnut（别的会抛 ValueError），数据解析不出点会抛 ValueError 并列出可用写法 —— '
+      + '不会再画一张空图；'
       + 's = w.scene3d(h=240, bg="#11151d", grid=True, axes=False, fog=None) → '
       + 's.box/sphere/cylinder/cone/torus/plane/line/points/mesh/move/remove/fog/light/camera/clear'
       + '（支持 id= 与 scale=，配合 svc.every(0.05, tick) 做实时 3D 动画/游戏）；'

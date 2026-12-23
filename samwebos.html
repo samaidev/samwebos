@@ -7262,24 +7262,92 @@ globalThis.__pyModules = {
         const n = (a || []).length;
         if(n > maxArgc){
           throw new PyErr('TypeError', fname + '() 最多 ' + maxArgc + ' 个位置参数，收到 ' + n +
-            ' 个。原生控件是纯内容流，没有布局参数；并排/网格/坐标请用 scene3d 画。');
+            ' 个。样式/宽高/并排用关键字参数（fg/bg/size/w/width/inline/align…），' +
+            '网格/坐标/自由摆放用 scene3d。');
         }
         if(kw){
           const bad = Object.keys(kw).filter((k) => k !== '__pydict' && (!allowedKw || allowedKw.indexOf(k) < 0));
           if(bad.length){
             throw new PyErr('TypeError', fname + '() 不支持参数 ' + bad.join('/') + '；可用参数：' +
-              ((allowedKw && allowedKw.length) ? allowedKw.join('/') : '无（原生控件是纯内容流，布局/样式请用 scene3d）'));
+              ((allowedKw && allowedKw.length) ? allowedKw.join('/') : '无（原生控件是纯内容流，布局/样式请用 scene3d）') +
+              '。网格/坐标/自由摆放请用 scene3d。');
           }
         }
         return fn(a, kw);
       });
+      // [v1.21.113] 统一样式/布局参数：所有原生控件共用一套，不各记一套。
+      //   fg=文字色 / bg=背景 / size=sm|md|lg 或像素 / bold / italic
+      //   align=left|center|right / w=像素宽 / width=比例 / inline=与相邻同行
+      //   pad=内边距 / mt,mb=上下间距 / radius=圆角 / border=边框色
+      // 颜色只接受 #hex 与 rgb()/rgba()——内联样式直接进 style 属性，
+      // 放开任意字符串等于给自己开一个注入口子。
+      const CSS_KEYS = ['fg', 'color', 'bg', 'size', 'bold', 'italic', 'align',
+        'w', 'width', 'inline', 'pad', 'mt', 'mb', 'radius', 'border'];
+      // 本模块自己的真值判断（audio 模块里也有一个，但那是后置的块级 const，这里取不到）
+      const truthy = (v) => !!(v === true || v === 1 || txt(v) === 'True' || txt(v) === 'true');
+      const colorOf = (v, fname) => {
+        if(v == null || v === '' || v === false) return '';
+        const c = txt(v).trim();
+        if(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(c)) return c;
+        if(/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\)$/.test(c)) return c;
+        throw new PyErr('ValueError', fname + ' 需要 #rrggbb / #rgb / rgb() / rgba() 颜色，收到 ' + c);
+      };
+      const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      const buildStyle = (k, fname, isText) => {
+        const css = [];
+        const align = (k.align == null) ? '' : txt(k.align).toLowerCase();
+        if(align && ['left', 'center', 'right'].indexOf(align) < 0){
+          throw new PyErr('ValueError', fname + '(align=...) 只支持 left/center/right，收到 ' + align);
+        }
+        const fg = colorOf(k.fg != null ? k.fg : k.color, fname + '(fg=...)');
+        if(fg) css.push('color:' + fg);
+        const bg = colorOf(k.bg, fname + '(bg=...)');
+        if(bg) css.push('background:' + bg);
+        if(k.size != null){
+          const sz = txt(k.size).toLowerCase();
+          const map = { sm: '11px', md: '12px', lg: '15px' };
+          if(map[sz]) css.push('font-size:' + map[sz]);
+          else {
+            const px = num(k.size, 0);
+            if(!(px >= 8 && px <= 40)) throw new PyErr('ValueError', fname + '(size=...) 只支持 sm/md/lg 或 8~40 的像素值');
+            css.push('font-size:' + Math.round(px) + 'px');
+          }
+        }
+        if(k.bold != null) css.push('font-weight:' + (truthy(k.bold) ? '700' : '400'));
+        if(truthy(k.italic)) css.push('font-style:italic');
+        if(k.pad != null) css.push('padding:' + Math.round(clampN(num(k.pad, 0), 0, 40)) + 'px');
+        if(k.mt != null) css.push('margin-top:' + Math.round(clampN(num(k.mt, 0), 0, 60)) + 'px');
+        if(k.mb != null) css.push('margin-bottom:' + Math.round(clampN(num(k.mb, 0), 0, 60)) + 'px');
+        if(k.radius != null) css.push('border-radius:' + Math.round(clampN(num(k.radius, 0), 0, 40)) + 'px');
+        const bd = colorOf(k.border === true ? '#E6E2D8' : k.border, fname + '(border=...)');
+        if(bd) css.push('border:1px solid ' + bd);
+        const inl = truthy(k.inline);
+        let wpx = 0, wr = 0;
+        if(k.w != null) wpx = Math.round(clampN(num(k.w, 0), 40, 600));
+        if(k.width != null) wr = clampN(num(k.width, 0), 0.1, 1);
+        // 布局：inline 的控件能并排；默认整行。宽度可以是像素或父宽比例。
+        if(inl) css.push('display:inline-block;vertical-align:top');
+        else if(isText) css.push('display:block');
+        if(wpx) css.push('width:' + wpx + 'px');
+        else if(wr) css.push('width:' + Math.round(wr * 100) + '%');
+        else if(inl) css.push('width:auto');
+        if(align && isText) css.push('text-align:' + align);
+        return { css: css.join(';'), inl: inl ? 1 : 0, alg: align };
+      };
+      const withStyle = (item, k, fname, isText) => {
+        const st = buildStyle(k || {}, fname, isText);
+        item.style = st.css;
+        item.inl = st.inl;
+        item.alg = st.alg;
+        return item;
+      };
       obj.title = new PyNative('title', (a) => { const wv = findWin(id); if(wv) wv.title = txt(a[0]); return null; });
-      obj.text = strictArgs('text', (a) => { push({ k: 'text', v: txt(a[0]).slice(0, 4000) }); return null; }, 1);
-      obj.heading = strictArgs('heading', (a) => { push({ k: 'heading', v: txt(a[0]).slice(0, 200) }); return null; }, 1);
-      obj.divider = strictArgs('divider', () => { push({ k: 'divider' }); return null; }, 0);
-      obj.progress = strictArgs('progress', (a) => { push({ k: 'progress', v: Math.max(0, Math.min(1, num(a[0], 0))) }); return null; }, 1);
-      obj.image = strictArgs('image', (a) => { push({ k: 'image', src: txt(a[0]).slice(0, 400000) }); return null; }, 1);
-      obj.table = strictArgs('table', (a) => {
+      obj.text = strictArgs('text', (a, kw) => { push(withStyle({ k: 'text', v: txt(a[0]).slice(0, 4000) }, kw, 'text', true)); return null; }, 1, CSS_KEYS);
+      obj.heading = strictArgs('heading', (a, kw) => { push(withStyle({ k: 'heading', v: txt(a[0]).slice(0, 200) }, kw, 'heading', true)); return null; }, 1, CSS_KEYS);
+      obj.divider = strictArgs('divider', (a, kw) => { push(withStyle({ k: 'divider' }, kw, 'divider', false)); return null; }, 0, CSS_KEYS);
+      obj.progress = strictArgs('progress', (a, kw) => { push(withStyle({ k: 'progress', v: Math.max(0, Math.min(1, num(a[0], 0))) }, kw, 'progress', false)); return null; }, 1, CSS_KEYS);
+      obj.image = strictArgs('image', (a, kw) => { push(withStyle({ k: 'image', src: txt(a[0]).slice(0, 400000) }, kw, 'image', false)); return null; }, 1, CSS_KEYS);
+      obj.table = strictArgs('table', (a, kw) => {
         const rows = (a[0] && a[0].__tup) ? a[0].a : (Array.isArray(a[0]) ? a[0] : []);
         const out = [];
         for(let i = 0; i < rows.length && i < 60; i++){
@@ -7287,9 +7355,9 @@ globalThis.__pyModules = {
           const cells = (row && row.__tup) ? row.a : (Array.isArray(row) ? row : [row]);
           out.push(cells.slice(0, 8).map((c) => txt(c).slice(0, 60)));
         }
-        push({ k: 'table', rows: out, head: a[1] === undefined ? true : !!a[1] });
+        push(withStyle({ k: 'table', rows: out, head: a[1] === undefined ? true : !!a[1] }, kw, 'table', false));
         return null;
-      }, 2, ['head', 'rows']);
+      }, 2, ['head', 'rows'].concat(CSS_KEYS));
       obj.chart = strictArgs('chart', (a, kw) => {
         // chart(kind, series, name=None)：kind = line/bar/pie/doughnut
         // series 按形状自动识别（不再要求用户猜写法）：
@@ -7468,19 +7536,40 @@ globalThis.__pyModules = {
           throw new PyErr('ValueError', 'chart() 没解析出数据点，收到 ' + got +
             '。支持的写法：{类别: 数值}、[y1,y2,...]、[(x,y),...]、{"系列名": [(x,y),...]}、[[(x,y),...],...]');
         }
-        push({ k: 'chart', kind: kind, series: series.slice(0, 6), w: argW, h: argH });
+        // 注意 chart 的 w/h 是画布尺寸，和统一样式里的 w/width（控件宽度）不是一回事：
+        // 这里用 withStyle 之外单独合并，避免 w 被样式解析覆盖成像素宽度。
+        const chStyle = buildStyle(Object.assign({}, kw, { w: undefined, width: undefined }), 'chart', false);
+        // 老的 chart(w=, h=)：w 给容器宽度（以前是死参数，前端只认容器实宽），h 给画布高度
+        let chCss = chStyle.css;
+        if(argW > 0){
+          chCss = (chCss ? chCss + ';' : '') + 'width:' + Math.round(Math.max(40, Math.min(600, argW))) + 'px';
+        }
+        push({ k: 'chart', kind: kind, series: series.slice(0, 6), w: argW, h: argH || 160,
+               style: chCss, inl: chStyle.inl, alg: chStyle.alg });
         return null;
-      }, 5, ['kind', 'series', 'name', 'w', 'h']);
-      obj.button = strictArgs('button', (a) => {
+      }, 5, ['kind', 'series', 'name', 'w', 'h'].concat(CSS_KEYS));
+      // [v1.21.113] 按钮除了统一样式，还能：size=sm/md/lg、disabled、块级靠边（align）
+      obj.button = strictArgs('button', (a, kw) => {
         const r2 = root();
         const bid = ++r2.seq;
         if(typeof a[1] !== 'undefined' && a[1]) r2.cbs[bid] = a[1];
-        push({ k: 'button', id: bid, label: txt(a[0]).slice(0, 40) || '执行', hasCb: !!r2.cbs[bid] });
+        const k = kw || {};
+        const label = txt(a[0] != null ? a[0] : k.label).slice(0, 40) || '执行';
+        const st = buildStyle(k, 'button', false);
+        const item = {
+          k: 'button', id: bid, label: label,
+          style: st.css, inl: st.inl, alg: st.alg,
+          size: (k.size == null ? '' : txt(k.size).toLowerCase()),
+          dis: truthy(k.disabled) ? 1 : 0,
+        };
+        if(item.dis) delete r2.cbs[bid];     // 禁用就不该还能点
+        item.hasCb = !!r2.cbs[bid];
+        push(item);
         return bid;
-      }, 2, ['label', 'cb']);
+      }, 2, ['label', 'cb', 'disabled'].concat(CSS_KEYS));
       // [v1.21.78] 入参校验：此前 keyval({'a':1}) 静默渲染成空控件（用户靠
       // snapshot 回读才发现）。现在 dict 直接吃，其它非法形态抛 TypeError。
-      obj.keyval = strictArgs('keyval', (a) => {
+      obj.keyval = strictArgs('keyval', (a, kw) => {
         const src = a[0];
         const out = [];
         const pushPair = (k, v) => {
@@ -7516,9 +7605,9 @@ globalThis.__pyModules = {
         if(!out.length){
           throw new PyErr('ValueError', 'keyval() 收到的内容为空（dict/序列长度为 0），画不出控件');
         }
-        push({ k: 'keyval', rows: out });
+        push(withStyle({ k: 'keyval', rows: out }, kw, 'keyval', false));
         return null;
-      }, 1);
+      }, 1, CSS_KEYS);
       // [v1.21.79] scene3d —— 3D 场景描述协议（宿主用内置零依赖手写 WebGL 渲染）
       // 纯 JSON 描述树，零 DOM / 零网络依赖；支持链式调用与一次性 objects 声明。
       obj.scene3d = new PyNative('scene3d', (a, kw) => {

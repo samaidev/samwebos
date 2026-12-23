@@ -1907,6 +1907,26 @@ function pyGetIndex(o, k, line){
   }
   if(o && o.__pybytes){
     if(typeof k === 'number') return o.b[pyIndexNorm(k, o.b.length)];
+    // [v1.21.107] 切片：d[:4] 取文件头是最基本的二进制操作，此前直接 TypeError
+    if(k && k.__sliceobj){
+      const n = o.b.length;
+      let st = (k.start === null || k.start === undefined) ? 0 : pyToNum(k.start);
+      let en = (k.stop === null || k.stop === undefined) ? n : pyToNum(k.stop);
+      let sp = (k.step === null || k.step === undefined) ? 1 : pyToNum(k.step);
+      if(sp === 0) throw new PyErr('ValueError', 'slice step cannot be zero');
+      if(st < 0) st += n;
+      if(en < 0) en += n;
+      const out = [];
+      if(sp > 0){
+        st = Math.max(0, st); en = Math.min(n, en);
+        for(let i = st; i < en; i += sp) out.push(o.b[i]);
+      } else {
+        st = Math.min(n - 1, st);
+        if(en < 0) en = -1;
+        for(let i = st; i > en; i += sp) out.push(o.b[i]);
+      }
+      return new PyBytes(out);
+    }
   }
   if(o && o.__pyinst){
     const m = lookupClass(o.cls, '__getitem__');
@@ -2381,8 +2401,10 @@ function pySlice(o, start, stop, step, line){
   if(o && o.__ndarray) return ndGetItem(o, new PySliceObj(start, stop, step), line);
   step = step === null || step === undefined ? 1 : (typeof step === 'number' ? Math.trunc(step) : typeErrSlice());
   if(step === 0) throw new PyErr('ValueError', 'slice step cannot be zero');
-  if(Array.isArray(o) || typeof o === 'string' || (o && o.__tup)){
-    const arr = Array.isArray(o) ? o : (typeof o === 'string' ? [...o] : o.a);
+  // [v1.21.107] bytes 切片：d[1:3] / d[::-1] 返回 bytes（此前只有 pyGetIndex 支持
+  // 数字下标，切片走的是这里 → TypeError: 'bytes' object is not subscriptable）
+  if(Array.isArray(o) || typeof o === 'string' || (o && o.__tup) || (o && o.__pybytes)){
+    const arr = Array.isArray(o) ? o : (typeof o === 'string' ? [...o] : (o.__pybytes ? o.b : o.a));
     const n = arr.length;
     let s = start === null || start === undefined ? (step > 0 ? 0 : n - 1) : (typeof start === 'number' ? (start < 0 ? Math.max(n + start, step > 0 ? 0 : -1) : Math.min(start, n)) : 0);
     let e = stop === null || stop === undefined ? (step > 0 ? n : -1) : (typeof stop === 'number' ? (stop < 0 ? Math.max(n + stop, step > 0 ? 0 : -1) : Math.min(stop, n)) : 0);
@@ -2390,6 +2412,7 @@ function pySlice(o, start, stop, step, line){
     if(step > 0){ for(let i = s; i < e; i += step) out.push(arr[i]); }
     else { for(let i = s; i > e; i += step) out.push(arr[i]); }
     if(typeof o === 'string') return out.join('');
+    if(o && o.__pybytes) return new PyBytes(out);
     if(o && o.__tup) return new Tup(out);
     return out;
   }

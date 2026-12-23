@@ -1251,35 +1251,71 @@ function pyOpen(iv, args, kw){
     __pyfile: true, path, mode, data,
     pos: 0,
   };
+  // [v1.21.107] 'wb' 写出来的字节必须标记成二进制：pysandbox 落库时按
+  // latin1→base64 直映；不标记就会当 UTF-8 文本编码，0x80~0xFF 的字节被膨胀成
+  // 两字节（wav/zip/png 全废）。此前只有 wave/zipfile 模块自己打过这个标记。
+  if(mode.indexOf('b') >= 0 && /[wax]/.test(mode)){
+    if(!iv.__binPaths) iv.__binPaths = {};
+    iv.__binPaths[path] = 1;
+  }
   if(mode.startsWith('w')){ f.data = ''; iv.write(path, ''); }
   // [v1.21.66] 'x' 独占创建：真 Python 会立刻建出空文件（此前不建 →
   // with open(p,'x') as f: ... 后 os.replace(p,...) 报 FileNotFoundError）
   if(mode.startsWith('x')){ f.data = ''; iv.write(path, ''); }
+  // [v1.21.107] 'rb' 的 read 要给 bytes：旧实现一律返回 str，于是
+  // d[:4] == b'RIFF' 这类校验永远 False（str 比 bytes），二进制自检全废。
+  const asMode = function (str) {
+    if(mode.indexOf('b') < 0) return str;
+    const arr = new Array(str.length);
+    for(let i = 0; i < str.length; i++) arr[i] = str.charCodeAt(i) & 0xff;
+    return new PyBytes(arr);
+  };
   f.read = (n) => {
     if(mode[0] !== 'r' && !mode.includes('+')) throw new PyErr('OSError', 'File not open for reading');
-    if(n === undefined || n === null){ const rest = f.data.slice(f.pos); f.pos = f.data.length; return rest; }
+    if(n === undefined || n === null){ const rest = f.data.slice(f.pos); f.pos = f.data.length; return asMode(rest); }
     const rest = f.data.slice(f.pos, f.pos + pyToNum(n));
     f.pos += pyToNum(n);
-    return rest;
+    return asMode(rest);
   };
   f.readline = () => {
     const nl = f.data.indexOf('\n', f.pos);
-    if(nl < 0){ const rest = f.data.slice(f.pos); f.pos = f.data.length; return rest; }
+    if(nl < 0){ const rest = f.data.slice(f.pos); f.pos = f.data.length; return asMode(rest); }
     const rest = f.data.slice(f.pos, nl + 1);
     f.pos = nl + 1;
-    return rest;
+    return asMode(rest);
   };
   f.readlines = () => {
     const rest = f.data.slice(f.pos);
     f.pos = f.data.length;
     return rest.split('\n').map((x, i, arr) => i < arr.length - 1 ? x + '\n' : x).filter(x => x !== '');
   };
+  // [v1.21.107] bytes 写入必须按**字节**落盘。旧实现 f.data += pyStr(s) 把
+  // PyBytes 走 repr 变成字面量 "b'RIFF\xe4...'"——wav/zip/png 全是这样写坏的
+  // （头 4 字节成了 b'RI → 解码器必炸）。fs 内部用 latin1 一个字符存一个字节，
+  // 与 open('w') 写 chr(b) 拼出的字符串完全同构，落盘走 latin1ToB64 无损。
+  const binOf = function (v) {
+    if(v && v.__pybytes){
+      const b = v.b;
+      let out = '';
+      // 分块拼接：几十万字节时逐字符 += 会退化，先按 4096 切片再 join
+      const CH = 4096;
+      for(let i = 0; i < b.length; i += CH){
+        const part = [];
+        const end = Math.min(b.length, i + CH);
+        for(let j = i; j < end; j++) part.push(String.fromCharCode(b[j] & 0xff));
+        out += part.join('');
+      }
+      return out;
+    }
+    return pyStr(v);
+  };
   f.write = (s) => {
     // [v1.21.66] 'x'（独占创建）同样是可写模式
     if(mode[0] !== 'w' && mode[0] !== 'a' && mode[0] !== 'x' && !mode.includes('+')) throw new PyErr('OSError', 'File not open for writing');
-    f.data += pyStr(s);
+    const chunk = binOf(s);
+    f.data += chunk;
     iv.write(path, f.data);
-    return pyStr(s).length;
+    return chunk.length;
   };
   f.writelines = (lines) => { for(const l of collectIter(iv, lines, 0)) f.write(l); return null; };
   f.seek = (n) => { f.pos = pyToNum(n); return f.pos; };
@@ -3217,7 +3253,8 @@ globalThis.__pyModules = {
       const id = 'au#' + (root().seq + 1);
       const vol = numd(k.volume !== undefined ? k.volume : a[1], 1);
       const lp = truthy(k.loop !== undefined ? k.loop : a[2]);
-      fire('play', id, { src: src, volume: Math.max(0, Math.min(1, vol)), loop: lp });
+      const rate = Math.max(0.3, Math.min(4, numd(k.rate, 1)));
+      fire('play', id, { src: src, volume: Math.max(0, Math.min(1, vol)), loop: lp, rate: rate });
       root().states[id].src = src;
       return id;
     });

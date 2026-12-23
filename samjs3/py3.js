@@ -2076,7 +2076,7 @@ globalThis.__pyModules = {
           const bad = Object.keys(kw).filter((k) => k !== '__pydict' && (!allowedKw || allowedKw.indexOf(k) < 0));
           if(bad.length){
             throw new PyErr('TypeError', fname + '() 不支持参数 ' + bad.join('/') + '；可用参数：' +
-              ((allowedKw && allowedKw.length) ? allowedKw.join('/') : '无（原生控件是纯内容流，布局/样式请用 scene3d）') +
+              ((allowedKw && allowedKw.length) ? allowedKw.join('/') : '无') +
               '。网格/坐标/自由摆放请用 scene3d。');
           }
         }
@@ -3335,7 +3335,18 @@ globalThis.__pyModules = {
     m.ns.set('__doc__', '端内窗口层：w = gui.win("标题", 宽, 高) → '
       + 'w.text/heading/keyval/table/image/progress/button/divider/scene3d/clear/close；'
       + '【1.21.112】原生控件只认白名单参数：多传位置参数或未知关键字一律抛 TypeError（不再静默忽略），'
-      + '因为没有布局/样式参数 —— 并排、网格、坐标、颜色都要用 scene3d 自己画。'
+      + '报错里会列出该控件全部可用参数。'
+      + '【1.21.113】原生控件统一支持样式与布局（text/heading/divider/progress/image/table/chart/button/keyval 同一套）：'
+      + 'fg（别名 color）文字色 / bg 背景 / size=sm|md|lg 或 8~40 像素 / bold / italic / '
+      + 'align=left|center|right / w=像素宽(40~600) / width=父宽比例(0.1~1) / inline=True 与相邻控件同一行 / '
+      + 'pad 内边距(0~40) / mt,mb 上下间距(0~60) / radius 圆角(0~40) / border=True 或颜色；'
+      + '颜色只收 #hex（3/6/8 位）与 rgb()/rgba()，写 "red" 这种颜色名会抛 ValueError；'
+      + '例：w.text("危险", fg="#C0392B", bold=True, size="lg")、w.heading("面板", align="center", bg="#F3F4F6", pad=8, radius=6)、'
+      + 'w.text("温度", inline=True) 与 w.text("26°C", inline=True, bold=True) 并排、'
+      + 'w.button("确定", bg="#3B7DDD", fg="#FFFFFF", radius=20)、w.button("是", inline=True)、w.button("下一步", align="right")。'
+      + 'button 另有 size / disabled=True（置灰且不响应点击，回调会被摘掉）/ align。'
+      + 'chart 的 w/h 是画布尺寸（容器宽与图表高，默认跟容器同宽、高 160），不是控件宽度。'
+      + '只有三栏/网格/任意坐标这类真二维布局才需要 scene3d 自己画（box + text3d + s.pick）。'
       + 'w.chart(kind, series, name=None, w=0, h=0)，kind 可省略（第一个参数给数据时默认 line），series 支持 '
       + '[[x,y],...] / [y,...] / {"系列名": [[x,y],...]} / {"name":..,"points":[...]} / '
       + '[[[x,y],...],[[x,y],...]] / {"涨":3,"跌":1}（饼图的类别:数值）；'

@@ -4291,6 +4291,14 @@ function builtinAttr(obj, name, iv){
       case 'sort': return N((a, kw) => { const key = kw.key || null, rev = kw.reverse ? pyTruth(kw.reverse) : false; pySortArr(arr, key, rev, iv); return null; });
       case 'reverse': return N(() => { arr.reverse(); return null; });
       case 'copy': return N(() => arr.slice());
+      case 'slice': return N((a) => {
+        const n = arr.length;
+        let s = a.length > 0 && a[0] != null ? pyToNum(a[0]) : 0;
+        let e = a.length > 1 && a[1] != null ? pyToNum(a[1]) : n;
+        if(s < 0) s = Math.max(0, n + s); else s = Math.min(s, n);
+        if(e < 0) e = Math.max(0, n + e); else e = Math.min(e, n);
+        return arr.slice(s, e);
+      });
       case '__iter__': return N(() => { let i = 0; return {__isiter: true, next(){ if(i >= arr.length) throw new StopIt(); return arr[i++]; }}; });
       case '__len__': return N(() => arr.length);
       case '__getitem__': return N((a) => pyGetIndex(arr, a[0], 0));
@@ -4848,7 +4856,7 @@ function installBuiltins(iv, env){
     if(v && v.__pydict) return DIR_DICT.slice();
     if(v && v.__pyset) return DIR_SET.slice();
     if(typeof v === 'string') return STR_METHODS.slice().sort();
-    if(Array.isArray(v)) return ['append','clear','copy','count','extend','index','insert','pop','remove','reverse','sort'];
+    if(Array.isArray(v)) return ['append','clear','copy','count','extend','index','insert','pop','remove','reverse','slice','sort'];
     if(typeof v === 'number'){
       return (typeof v === 'number' && Number.isInteger(v)) ? DIR_NUM.slice()
         : ['conjugate','denominator','imag','is_integer','numerator','real'];

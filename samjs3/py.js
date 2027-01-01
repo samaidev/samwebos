@@ -12029,6 +12029,513 @@ globalThis.__pyModules = {
     m.ns.set('update_abstractmethods', new PyNative('update_abstractmethods', (a) => a[0]));
     return m;
   },
+  // [TTS] 离线声码器 FFT：N=1024 基2 DIT（对齐 lvdou.cpp FFT），原地变换 re/im 两个 list。
+  // 内核原型见 sznm-tts-native/fft_js.js，node 对照 numpy.fft 最大误差 1.97e-13。
+  lvdfft(iv){
+    const m = new PyModule('lvdfft');
+    const N = 1024, N2 = N / 2;
+    const COS = new Array(N2), SIN = new Array(N2), REV = new Array(N);
+    for(let i = 0; i < N2; i++){
+      COS[i] = Math.cos(2 * Math.PI * i / N);
+      SIN[i] = -Math.sin(2 * Math.PI * i / N);
+    }
+    for(let i = 0; i < N; i++){
+      let r = 0;
+      for(let b = 0; b < 10; b++) r |= ((i >> b) & 1) << (9 - b);
+      REV[i] = r;
+    }
+    const fft = (re, im) => {
+      for(let i = 0; i < N; i++){
+        const j = REV[i];
+        if(j > i){ let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+      }
+      for(let L = 1, st = N / 2; L < N; L <<= 1, st >>= 1){
+        for(let i = 0; i < N; i += 2 * L){
+          for(let k = 0; k < L; k++){
+            const wr = COS[k * st], wi = SIN[k * st];
+            const a = i + k, b = a + L;
+            const xr = re[b] * wr - im[b] * wi;
+            const xi = re[b] * wi + im[b] * wr;
+            re[b] = re[a] - xr; im[b] = im[a] - xi;
+            re[a] += xr; im[a] += xi;
+          }
+        }
+      }
+    };
+    const Nf = (n, f) => m.ns.set(n, new PyNative(n, f));
+    Nf('fft', (a) => { fft(a[0], a[1]); return null; });
+    m.ns.set('N', N);
+    return m;
+  },
+  // [TTS] 多音字上下文 64 位 SplitMix64 哈希（对齐 lvdou g2p.cpp ctx_hash16）。
+  // 必须原生 BigInt：pyjs 位运算 32 位有符号截断、无 BigInt 路径。原型 hash_js.js 三值对齐。
+  lvdhash(iv){
+    const m = new PyModule('lvdhash');
+    const HAS = typeof BigInt !== 'undefined';
+    const M0 = 0x9E3779B97F4A7C15n, M1 = 0xBF58476D1CE4E5B9n;
+    const M2 = 0x94D049BB133111EBn, M3 = 0x517CC1B727220A95n;
+    const MASK = (1n << 64n) - 1n;
+    const hashBig = (tag, pp, cp, np) => {
+      let h = BigInt(tag) * M0 + (BigInt(pp) + 1n) * M1 + (BigInt(cp) + 1n) * M2 + (BigInt(np) + 1n) * M3;
+      h = h & MASK; h = h ^ (h >> 30n); h = (h * M1) & MASK;
+      h = h ^ (h >> 27n); h = (h * M2) & MASK; h = h ^ (h >> 31n);
+      return Number(h & 0xFFFFn);
+    };
+    const Nf = (n, f) => m.ns.set(n, new PyNative(n, f));
+    Nf('ctx_hash16', (a) => {
+      if (!HAS) throw new PyErr('RuntimeError', 'BigInt unavailable for lvdhash');
+      return hashBig(a[0], a[1], a[2], a[3]);
+    });
+    m.ns.set('HAS_BIGINT', HAS);
+    return m;
+  },
+  // [TTS] LVD2 自适应算术解码（原生 uint32 语义；pyjs 位运算有符号截断无法收敛）。
+  // 内核原型 decoder_native.js；返回 PyDict 嵌套二维 Array，供 Python 侧 M['e_ph'][id] 访问。
+  lvddec(iv){
+    const m = new PyModule('lvddec');
+    const VOCAB = 67, NBRK = 6, NTONE = 6;
+    const LOG_E = 0.125 * 0.6931471805599453;
+    class Bit { constructor(){ this.p = 32768; this.n = 0; } }
+    class Dec {
+      constructor(b, start){ this.b = b; this.i = start; this.e = b.length; this.range = 0xFFFFFFFF; this.code = 0;
+        for(let k = 0; k < 4; k++) this.code = ((this.code << 8) | this.next()) >>> 0; }
+      next(){ return this.i < this.e ? this.b[this.i++] : 0; }
+      bit(p0){
+        const bound = (this.range >>> 16) * p0; let r;
+        if(this.code < bound){ this.range = bound; r = 0; }
+        else { this.code -= bound; this.range -= bound; r = 1; }
+        while(this.range < (1 << 24)){ this.range = (this.range << 8) >>> 0; this.code = ((this.code << 8) | this.next()) >>> 0; }
+        return r;
+      }
+      bit_ctx(c){ const r = this.bit(c.p); let p = c.p; const d = c.n + 2;
+        p += r ? -Math.floor(p / d) : Math.floor((65536 - p) / d);
+        c.p = p < 64 ? 64 : (p > 65472 ? 65472 : p);
+        if(c.n < 254) c.n++; return r; }
+    }
+    class IntCoder {
+      constructor(){ this.z = new Bit(); this.s = new Bit(); this.u = Array.from({ length: 16 }, () => new Bit()); }
+      get(dc, q){
+        if(!dc.bit_ctx(this.z)) return 0;
+        const neg = dc.bit_ctx(this.s); let mm = 1;
+        if(q <= 15){ while(mm < q && dc.bit_ctx(this.u[mm])) mm++; }
+        else { let k = 0; while(k < 8 && dc.bit_ctx(this.u[k])) k++; for(let t = 0; t < k; t++) mm = ((mm << 1) | dc.bit(32768)) >>> 0; }
+        return neg ? -mm : mm;
+      }
+    }
+    function tensor(dc, rows, cols, bits){
+      const ci = new IntCoder(), cs = new IntCoder();
+      const q = (1 << (bits - 1)) - 1; let e = -40.0;
+      const w = new Array(rows);
+      for(let r = 0; r < rows; r++){
+        e += cs.get(dc, 255); const st = Math.exp(e * LOG_E);
+        w[r] = new Array(cols);
+        for(let c = 0; c < cols; c++) w[r][c] = st * ci.get(dc, q);
+      }
+      return w;
+    }
+    const toBytes = (v) => (v && v.__pybytes) ? v.b : (Array.isArray(v) ? v : []);
+    const toPy = (v) => {
+      if(v === null || v === undefined) return null;
+      if(Array.isArray(v)) return v.map(toPy);
+      if(typeof v === 'object'){ const D = new PyDict(); for(const k of Object.keys(v)) D.m.set(hashKey(k), [k, toPy(v[k])]); return D; }
+      return v;
+    };
+    function loadBytes(data){
+      const b = toBytes(data);
+      if(b[0] !== 0x4C || b[1] !== 0x56 || b[2] !== 0x44 || b[3] !== 0x32) throw new PyErr('ValueError', 'not LVD2');
+      const names = ['d','h','enc','pit','dec','dp','kh','kn','kp','ke','kd','bits']; const P = {};
+      for(let k = 0; k < 12; k++) P[names[k]] = b[4 + k];
+      const d = P.d, h = P.h, enc = P.enc, pit = P.pit, decN = P.dec, dp = P.dp;
+      const kh = P.kh, kn = P.kn, kp = P.kp, ke = P.ke, kd = P.kd, B = P.bits;
+      const nb = enc + pit + decN, mx = x => Math.max(x, B);
+      const dc = new Dec(b, 16);
+      const M = { P };
+      M.e_ph = tensor(dc, VOCAB, d, mx(5));
+      M.e_tone = tensor(dc, NTONE, d, mx(6));
+      M.e_brk = tensor(dc, NBRK, d, mx(6));
+      M.e_prev = tensor(dc, NBRK, d, mx(6));
+      M.dur_w = tensor(dc, 1, d, mx(8));
+      M.dur_b = tensor(dc, 1, 1, 8);
+      M.p_in = tensor(dc, dp, d, B);
+      M.p_pos = tensor(dc, dp, 4, mx(6));
+      M.p_out = tensor(dc, 1, dp, mx(8));
+      M.p_b = tensor(dc, 1, 1, 8);
+      M.d_pos = tensor(dc, d, 5, mx(6));
+      M.out = tensor(dc, kh + kn + kp, d, mx(6));
+      M.out_b = tensor(dc, 1, kh + kn + kp, 8);
+      M.blocks = [];
+      for(let i = 0; i < nb; i++){
+        const p = enc <= i && i < enc + pit;
+        const D = p ? dp : d, H = p ? 2 * dp : h, k = i < enc ? ke : kd;
+        M.blocks.push({
+          dw: tensor(dc, D, k, mx(5)),
+          w1: tensor(dc, H, D, B),
+          w2: tensor(dc, D, H, B),
+          g: tensor(dc, 1, D, 8),
+          b: tensor(dc, 1, D, 8),
+          b1: tensor(dc, 1, H, 8),
+        });
+      }
+      M.phase = tensor(dc, 1, 16, 8);
+      M.nmod = tensor(dc, 1, 2, 8);
+      return toPy(M);
+    }
+    const Nf = (n, f) => m.ns.set(n, new PyNative(n, f));
+    Nf('loadBytes', (a) => loadBytes(a[0]));
+    m.ns.set('VOCAB', VOCAB); m.ns.set('NBRK', NBRK); m.ns.set('NTONE', NTONE);
+    return m;
+  },
+  // [TTS] 声码器噪声源：32 位 LCG + Box-Muller 高斯。原生 >>>0 归一化（pyjs 位运算有符号截断会出负数）。
+  lvdrng(iv){
+    const m = new PyModule('lvdrng');
+    // LCG 状态走 BigInt：number 乘 32 位常数会超 2^53 丢精度，导致序列偏离基准。
+    let xb = 0x9E3779B9n, spare = 0.0, has = false;
+    const next = () => {
+      xb = (xb * 1103515245n + 12345n) & 0xFFFFFFFFn;
+      return Number(xb);
+    };
+    const gauss = () => {
+      if(has){ has = false; return spare; }
+      let u, v, r;
+      do {
+        u = next() / 4294967296.0 * 2 - 1;
+        v = next() / 4294967296.0 * 2 - 1;
+        r = u * u + v * v;
+      } while(!(r > 0 && r < 1));
+      const f = Math.sqrt(-2 * Math.log(r) / r);
+      spare = v * f; has = true;
+      return u * f;
+    };
+    const Nf = (n, f) => m.ns.set(n, new PyNative(n, f));
+    Nf('next', () => next());
+    Nf('gauss', () => gauss());
+    Nf('reset', () => { xb = 0x9E3779B9n; spare = 0.0; has = false; return null; });
+    return m;
+  },
+  // [TTS] 神经网络张量热点下沉：标量点乘 + depthwise 卷积块（run_block）。
+  // synth 前向最大头；纯 Python 逐元素推导步数爆炸，整块下沉原生 JS 逐元素同序累加。
+  lvdbase(iv){
+    const m = new PyModule('lvdbase');
+    const dget = (d, k) => { const p = d.m.get(hashKey(k)); return p ? p[1] : null; };
+    const dot = (a, b) => { let s = 0; for(let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+    const run_block = (a) => {
+      const blk = a[0], x = a[1], T = a[2], D = a[3], H = a[4], k = a[5], dil = a[6];
+      const dw = dget(blk, 'dw'), w1 = dget(blk, 'w1'), w2 = dget(blk, 'w2');
+      const g = dget(blk, 'g')[0], b = dget(blk, 'b')[0], b1 = dget(blk, 'b1')[0];
+      const y = new Array(T);
+      for(let t = 0; t < T; t++){
+        const acc = new Array(D);
+        for(let c = 0; c < D; c++){
+          let s = 0;
+          const half = k >> 1;
+          for(let j = 0; j < k; j++){
+            const s2 = t + (j - half) * dil;
+            if(s2 >= 0 && s2 < T) s += dw[c][j] * x[s2][c];
+          }
+          acc[c] = s;
+        }
+        const e = dot(acc, acc);
+        const n = 1 / Math.sqrt(e / D + 1e-5);
+        const yt = new Array(D);
+        for(let c = 0; c < D; c++) yt[c] = acc[c] * n * g[c] + b[c];
+        y[t] = yt;
+      }
+      for(let t = 0; t < T; t++){
+        const yt = y[t];
+        const hid = new Array(H);
+        for(let r = 0; r < H; r++) hid[r] = dot(w1[r], yt) + b1[r];
+        for(let r = 0; r < H; r++) if(hid[r] < 0) hid[r] = 0;
+        const xt = x[t];
+        for(let c = 0; c < D; c++) xt[c] = xt[c] + dot(w2[c], hid);
+      }
+      return null;
+    };
+    // 矩阵×向量：返回每行 dot(row,v)；mvb 加 bias；mv2 两路投影相加；mv_resid 逐路残差叠加 base。
+    const mv = (W, v) => W.map(row => dot(row, v));
+    const mvb = (W, v, b) => W.map((row, r) => dot(row, v) + b[r]);
+    const mv2 = (W1, v1, W2, v2) => W1.map((row, r) => dot(row, v1) + dot(W2[r], v2));
+    const mv_resid = (W, v, base) => W.map((row, c) => base[c] + dot(row, v));
+    const Nf = (n, f) => m.ns.set(n, new PyNative(n, f));
+    Nf('dot', (a) => dot(a[0], a[1]));
+    Nf('run_block', run_block);
+    Nf('mv', (a) => mv(a[0], a[1]));
+    Nf('mvb', (a) => mvb(a[0], a[1], a[2]));
+    Nf('mv2', (a) => mv2(a[0], a[1], a[2], a[3]));
+    Nf('mv_resid', (a) => mv_resid(a[0], a[1], a[2]));
+    return m;
+  },
+  // [TTS] 声码器 vocode 整块下沉：自持 FFT（lvdfft 蝶形）+ 自持 Rng（BigInt LCG/Box-Muller）。
+  // 纯 Python 帧主循环 483 帧 × N=1024/BINS=513 标量装配方是最大性能瓶颈；逐元素同序照搬保浮点对齐。
+  lvdvoc(iv){
+    const m = new PyModule('lvdvoc');
+    const dget = (d, k) => { const p = d.m.get(hashKey(k)); return p ? p[1] : null; };
+    const SR = 24000, HOP = 256, SUB = 128, WIN = 512, N = 1024, BINS = N / 2 + 1, PI = Math.PI;
+    // 自持 FFT（与 lvdfft 同构的基 2 DIT 原地蝶形）
+    const N2 = N / 2, COS = new Array(N2), SIN = new Array(N2), REV = new Array(N);
+    for(let i = 0; i < N2; i++){ COS[i] = Math.cos(2 * PI * i / N); SIN[i] = -Math.sin(2 * PI * i / N); }
+    for(let i = 0; i < N; i++){ let r = 0; for(let b = 0; b < 10; b++) r |= ((i >> b) & 1) << (9 - b); REV[i] = r; }
+    const fft = (re, im) => {
+      for(let i = 0; i < N; i++){ const j = REV[i]; if(j > i){ let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+      for(let L = 1, st = N / 2; L < N; L <<= 1, st >>= 1){
+        for(let i = 0; i < N; i += 2 * L){
+          for(let k = 0; k < L; k++){
+            const wr = COS[k * st], wi = SIN[k * st];
+            const a = i + k, b = a + L;
+            const xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
+            re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+          }
+        }
+      }
+    };
+    // 自持 Rng（BigInt LCG + Box-Muller，与 lvdrng 同构）
+    const rngNew = () => ({ xb: 0x9E3779B9n, spare: 0.0, has: false });
+    const rngNext = (r) => { r.xb = (r.xb * 1103515245n + 12345n) & 0xFFFFFFFFn; return Number(r.xb); };
+    const rngGauss = (r) => {
+      if(r.has){ r.has = false; return r.spare; }
+      let u, v, r2;
+      do { u = rngNext(r) / 4294967296.0 * 2 - 1; v = rngNext(r) / 4294967296.0 * 2 - 1; r2 = u * u + v * v; } while(!(r2 > 0 && r2 < 1));
+      const f = Math.sqrt(-2 * Math.log(r2) / r2); r.spare = v * f; r.has = true; return u * f;
+    };
+    function interpTable(k, idx, w){
+      const top = 2595 * Math.log10(1 + SR / 2 / 700);
+      const hz = j => 700 * (Math.pow(10, top * j / (k - 1) / 2595) - 1);
+      let i = 1;
+      for(let b = 0; b < BINS; b++){
+        const f = SR / 2 * b / (BINS - 1);
+        while(i < k - 1 && hz(i) <= f) i++;
+        const a = (f - hz(i - 1)) / (hz(i) - hz(i - 1));
+        idx[b] = i - 1; w[b] = a < 0 ? 0 : (a > 1 ? 1 : a);
+      }
+    }
+    const vocode = (a) => {
+      const M = a[0], lf0 = a[1], env = a[2], T = a[3];
+      const P = dget(M, 'P');
+      const dp = dget(P, 'dp'), kh = dget(P, 'kh'), kn = dget(P, 'kn'), kp = dget(P, 'kp');
+      const K = kh + kn + kp;
+      const n = T * HOP;
+      const rng = rngNew();
+
+      const f0 = new Array(T + 1);
+      for(let t = 0; t < T; t++) f0[t] = 220.0 * Math.exp(lf0[t]);
+      f0[T] = f0[T - 1];
+
+      const nmod = dget(M, 'nmod')[0];
+      const depth = 0.9 / (1 + Math.exp(-nmod[0]));
+      const off = nmod[1];
+      let ph0 = 0.0;
+      const pul = new Array(n + WIN).fill(0.0);
+      const noi = new Array(n + WIN).fill(0.0);
+      for(let t = 0; t < T; t++){
+        const aa = f0[t], df = f0[t + 1] - aa;
+        for(let i = 0; i < HOP; i++){
+          let ph = ph0 + (aa * i + df * i * (i - 1) / (2 * HOP)) / SR;
+          ph -= Math.floor(ph);
+          const h = 0.48 * SR / (aa + df * i / HOP);
+          const nh = Math.floor(h);
+          const d = ph > 0.5 ? ph - 1 : ph;
+          const s = 2 * Math.sin(PI * d);
+          const dk = Math.abs(s) < 1e-4 ? nh : Math.sin(2 * PI * (nh + 0.5) * d) / s - 0.5;
+          const j = t * HOP + i;
+          pul[j] = (dk + (h - nh) * Math.cos(2 * PI * (nh + 1) * d)) * Math.sqrt(2 / h);
+          const g = rngGauss(rng);
+          noi[j] = g * (1 + depth * Math.cos(2 * PI * ph + off));
+        }
+        ph0 += (aa * HOP + df * (HOP - 1) / 2.0) / SR;
+        ph0 -= Math.floor(ph0);
+      }
+
+      const ih = new Array(BINS), inw = new Array(BINS);
+      const wh = new Array(BINS), wn = new Array(BINS);
+      interpTable(kh, ih, wh);
+      interpTable(kn, inw, wn);
+
+      const phase = dget(M, 'phase')[0];
+      const gp = new Array(BINS);
+      for(let b = 0; b < BINS; b++){
+        let s = 0.0;
+        for(let q = 1; q < 17; q++) s += phase[q - 1] * Math.sin(q * PI * b / (N / 2)) / (1 + q / 4.0);
+        gp[b] = s;
+      }
+      const sf = new Array(kp * BINS + 1);
+      for(let q = 1; q <= kp; q++)
+        for(let b = 0; b < BINS; b++) sf[(q - 1) * BINS + b] = Math.sin(q * PI * b / (N / 2)) / (1 + q / 4.0);
+
+      const win = new Array(WIN);
+      for(let i = 0; i < WIN; i++) win[i] = 0.25 - 0.25 * Math.cos(2 * PI * i / WIN);
+      const pcm = new Array(n).fill(0.0);
+
+      const lg = new Array(2 * BINS).fill(0.0);
+      const halfA = new Array(BINS), halfB = new Array(BINS);
+      for(let m = 0; m < 2 * T + 1; m++){
+        const i0 = m === 0 ? -1 : (m - 1) >> 1;
+        const w = (m & 1) === 0 ? 0.5 : 0.0;
+        const a = i0 < 0 ? 0 : (i0 > T - 1 ? T - 1 : i0);
+        const b = i0 + 1 > T - 1 ? T - 1 : i0 + 1;
+        const ea = env[a], eb = env[b];
+        const fr = new Array(K);
+        for(let kk = 0; kk < K; kk++) fr[kk] = ea[kk] * (1 - w) + eb[kk] * w;
+        for(let kk = 0; kk < BINS; kk++){
+          halfA[kk] = fr[ih[kk]] * (1 - wh[kk]) + fr[ih[kk] + 1] * wh[kk];
+          halfB[kk] = fr[kh + inw[kk]] * (1 - wn[kk]) + fr[kh + inw[kk] + 1] * wn[kk];
+        }
+        const ex = gp.slice(0);
+        for(let q = 0; q < kp; q++){
+          const seg = sf.slice(q * BINS, (q + 1) * BINS);
+          for(let kk = 0; kk < BINS; kk++) ex[kk] += fr[kh + kn + q] * seg[kk];
+        }
+
+        const re = new Array(N).fill(0.0), im = new Array(N).fill(0.0);
+        for(let kk = 0; kk < N; kk++){
+          const qq = kk < BINS ? kk : N - kk;
+          re[kk] = halfA[qq] / N; im[kk] = halfB[qq] / N;
+        }
+        fft(re, im);
+        for(let kk = 1; kk < N / 2; kk++){ re[kk] *= 2; im[kk] *= 2; re[N - kk] = 0; im[N - kk] = 0; }
+        fft(re, im);
+
+        const xr = new Array(N).fill(0.0), xi = new Array(N).fill(0.0);
+        for(let i = 0; i < N; i++){
+          const j = m * SUB - 2 * SUB + i;
+          if(i < WIN && j >= 0 && j < n){ xr[i] = pul[j] * win[i]; xi[i] = noi[j] * win[i]; }
+        }
+        fft(xr, xi);
+
+        for(let kk = 0; kk < BINS; kk++){
+          const qq = (N - kk) & (N - 1);
+          const ph = 0.5 * (im[kk] - im[qq]) + ex[kk];
+          const pn = -0.5 * (re[kk] - re[qq]);
+          const ar = 0.5 * (xr[kk] + xr[qq]), ai = 0.5 * (xi[kk] - xi[qq]);
+          const br = 0.5 * (xi[kk] + xi[qq]), bi = -0.5 * (xr[kk] - xr[qq]);
+          const cl = v => v < -14 ? -14 : (v > 6 ? 6 : v);
+          const gh = Math.exp(cl(halfA[kk])), gn = Math.exp(cl(halfB[kk]));
+          const hr = gh * Math.cos(ph), hi = gh * Math.sin(ph);
+          const nr = gn * Math.cos(pn), ni = gn * Math.sin(pn);
+          lg[kk] = ar * hr - ai * hi + br * nr - bi * ni;
+          lg[BINS + kk] = ar * hi + ai * hr + br * ni + bi * nr;
+        }
+
+        const re2 = new Array(N).fill(0.0), im2 = new Array(N).fill(0.0);
+        for(let kk = 0; kk < N; kk++){
+          const qq = kk < BINS ? kk : N - kk;
+          re2[kk] = lg[qq] / N;
+          im2[kk] = (kk < BINS ? -1.0 : 1.0) * lg[BINS + qq] / N;
+        }
+        im2[0] = im2[N / 2] = 0;
+        fft(re2, im2);
+        for(let i = 0; i < N; i++){
+          const j = m * SUB - 2 * SUB + i;
+          if(j >= 0 && j < n) pcm[j] += re2[i];
+        }
+      }
+      return pcm;
+    };
+    const Nf = (n, f) => m.ns.set(n, new PyNative(n, f));
+    Nf('vocode', vocode);
+    return m;
+  },
+  // [TTS] g2p 词典解码下沉：BitReader 变长组码 + 30 位窗口算术解码 + CDF 构建。
+  // 纯 Python 词典解码 ~13564 次 decode，是全链路唯一大头；原生一次性跑完，输出 PyDict 词典数组。
+  lvdg2p(iv){
+    const m = new PyModule('lvdg2p');
+    const N_PY = 419, MAX_CANDS = 3, CDF_TOT = 16384;
+    const toBytes = (v) => (v && v.__pybytes) ? v.b : (Array.isArray(v) ? v : []);
+    const toPy = (v) => {
+      if (v === null || v === undefined) return null;
+      if (Array.isArray(v)) return v.map(toPy);
+      if (typeof v === 'object'){ const D = new PyDict(); for(const k of Object.keys(v)) D.m.set(hashKey(k), [k, toPy(v[k])]); return D; }
+      return v;
+    };
+    // Python round：四舍六入五成双（banker's）
+    const pyRound = (x) => {
+      if (x >= 0){ const f = Math.floor(x), d = x - f; if (d < 0.5) return f; if (d > 0.5) return f + 1; return (f % 2 === 0) ? f : f + 1; }
+      return -pyRound(-x);
+    };
+    function buildCdf(w, n){
+      let tot = 0; for (let i = 0; i < n; i++) tot += w[i];
+  let csum = 0, best = 0; const f = new Array(n);
+      for (let i = 0; i < n; i++){
+        const p = tot > 0 ? w[i] / tot : 1 / n;
+        let c = pyRound(p * (CDF_TOT - n)); if (c < 1) c = 1;
+        f[i] = c; csum += c; if (c > f[best]) best = i;
+      }
+      f[best] += CDF_TOT - csum;
+      if (f[best] < 1){
+        csum = 0; best = 0;
+        for (let i = 0; i < n; i++){ if (f[i] < 1) f[i] = 1; csum += f[i]; if (f[i] > f[best]) best = i; }
+        f[best] += CDF_TOT - csum;
+      }
+      const cdf = new Array(n + 1); cdf[0] = 0;
+      for (let i = 0; i < n; i++) cdf[i + 1] = cdf[i] + f[i];
+      return cdf;
+    }
+    const buildU8 = (q, n) => buildCdf(q.slice(0, n).map(x => x * x), n);
+    const buildNibble = (q, n) => {
+      const w = [];
+      for (let i = 0; i < n; i++){
+        const b = q[i >> 1];
+  const v = (i & 1) ? ((b >> 4) & 0x0F) : (b & 0x0F);
+        w.push(Math.pow(v < 1 ? 1 : v, 2.2));
+      }
+      return buildCdf(w, n);
+    };
+    class Bit {
+      constructor(d){ this.d = d; this.bi = 0; this.nb = d.length * 8; }
+      rawBit(){ return this.bi < this.nb ? (this.d[this.bi >> 3] >> (7 - (this.bi & 7))) & 1 : 0; }
+      getBit(){ const b = this.rawBit(); this.bi++; return b; }
+      getBits(k){ let v = 0; for (let i = 0; i < k; i++) v = (v << 1) | this.getBit(); return v; }
+      getGr(count, k, base){ const out = []; let prev = base - 1; for (let e = 0; e < count; e++){ let q = 0; while (this.getBit() === 1) q++; const r = this.getBits(k); prev += 1 + ((q << k) | r); out.push(prev); } return out; }
+    }
+    class Adc {
+      constructor(d){ this.d = d; this.bi = 0; this.nb = d.length * 8; this.lo = 0; this.hi = (1 << 30) - 1; this.val = 0; for (let k = 0; k < 30; k++) this.val = this.val * 2 + this.nextBit(); }
+      nextBit(){ if (this.bi >= this.nb) return 0; const v = (this.d[this.bi >> 3] >> (7 - (this.bi & 7))) & 1; this.bi++; return v; }
+      decode(cdf, n){
+        const HALF = 1 << 29, QTR = 1 << 28;
+        const rng = this.hi - this.lo + 1;
+        const scaled = Math.floor(((this.val - this.lo + 1) * CDF_TOT - 1) / rng);
+        let l = 0, r = n - 1;
+        while (l < r){ const mr = (l + r + 1) >> 1; if (cdf[mr] <= scaled) l = mr; else r = mr - 1; }
+        this.hi = this.lo + Math.floor(rng * cdf[l + 1] / CDF_TOT) - 1;
+        this.lo = this.lo + Math.floor(rng * cdf[l] / CDF_TOT);
+        while (true){
+          if (this.hi < HALF){}
+          else if (this.lo >= HALF){ this.val -= HALF; this.lo -= HALF; this.hi -= HALF; }
+          else if (this.lo >= QTR && this.hi < 3 * QTR){ this.val -= QTR; this.lo -= QTR; this.hi -= QTR; }
+          else break;
+          this.lo = this.lo * 2; this.hi = this.hi * 2 + 1; this.val = this.val * 2 + this.nextBit();
+        }
+        return l;
+      }
+    }
+    function decode(dp){
+      const b = toBytes(dp);
+      let at = 4;
+      const rd16 = () => { const v = b[at] | (b[at + 1] << 8); at += 2; return v; };
+      const n_k = rd16(), n_ov2 = rd16(), n_ov3 = rd16(), n_gr = rd16();
+      const k_cp = b[at], k_ov2 = b[at + 1], k_ov3 = b[at + 2]; at += 3;
+      const nc_q = b.slice(at, at + MAX_CANDS); at += MAX_CANDS;
+      const t_q = b.slice(at, at + 5); at += 5;
+      const pyNib = (N_PY + 1) >> 1; const py_q = b.slice(at, at + pyNib); at += pyNib;
+      const gr_p = b.slice(at, at + n_gr); at += n_gr;
+      const br = new Bit(gr_p);
+      const cps = br.getGr(n_k, k_cp, 0x4E00);
+      const ov2_keys = br.getGr(n_ov2, k_ov2, 0);
+      const ov3_keys = br.getGr(n_ov3, k_ov3, 0);
+      const ov3_vals = []; for (let e = 0; e < n_ov3; e++) ov3_vals.push(br.getBits(2));
+      const ncCdf = buildU8(nc_q, MAX_CANDS);
+      const tCdf = buildU8(t_q, 5);
+      const pyCdf = buildNibble(py_q, N_PY);
+      const ad = new Adc(b.slice(at));
+      const k_nc = [], k_off = [], k_py = [], k_tone = [];
+      let n_ent = 0;
+      for (let e = 0; e < n_k; e++){ k_off.push(n_ent); const nc = ad.decode(ncCdf, MAX_CANDS) + 1; k_nc.push(nc); n_ent += nc; }
+      for (let e = 0; e < n_ent; e++) k_py.push(ad.decode(pyCdf, N_PY));
+      for (let e = 0; e < n_ent; e++) k_tone.push(ad.decode(tCdf, 5) + 1);
+      return toPy({ cps, ov2_keys, ov3_keys, ov3_vals, k_nc, k_off, k_py, k_tone });
+    }
+    const Nf = (n, f) => m.ns.set(n, new PyNative(n, f));
+    Nf('decode', (a) => decode(a[0]));
+    return m;
+  },
 };
 
 /* dayOfYear 辅助 */
